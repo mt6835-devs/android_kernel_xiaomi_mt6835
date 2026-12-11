@@ -106,21 +106,27 @@ int mag_current_now_register_notifier(struct notifier_block *nb)
 	pr_err("%s, mag_current_now_register_notifier\n", __func__);
 	return blocking_notifier_chain_register(&mag_current_now_nb, nb);
 }
+#if !IS_ENABLED(CONFIG_BATTERY_MT6359P) && !IS_ENABLED(CONFIG_GAUGE_MT6375)
 EXPORT_SYMBOL(mag_current_now_register_notifier);
+#endif
 
 int mag_current_now_unregister_notifier(struct notifier_block *nb)
 {
 	pr_err("%s, mag_current_now_unregister_notifier\n", __func__);
 	return blocking_notifier_chain_unregister(&mag_current_now_nb, nb);
 }
+#if !IS_ENABLED(CONFIG_BATTERY_MT6359P) && !IS_ENABLED(CONFIG_GAUGE_MT6375)
 EXPORT_SYMBOL(mag_current_now_unregister_notifier);
+#endif
 
 int mag_current_now_notifier_call_chain(unsigned long val, void *v)
 {
 	pr_err("%s,mag_current_now_notifier_call_chain\n", __func__);
 	return blocking_notifier_call_chain(&mag_current_now_nb, val, v);
 }
+#if !IS_ENABLED(CONFIG_BATTERY_MT6359P) && !IS_ENABLED(CONFIG_GAUGE_MT6375)
 EXPORT_SYMBOL(mag_current_now_notifier_call_chain);
+#endif
 
 int __attribute__ ((weak))
 	mtk_battery_daemon_init(struct platform_device *pdev)
