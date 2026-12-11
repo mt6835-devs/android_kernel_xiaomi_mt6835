@@ -2,6 +2,7 @@ subdir-ccflags-y += -Wall -Werror
 subdir-ccflags-y += -Wall -Werror -DCONFIG_RT_REGMAP
 subdir-ccflags-y += -I$(srctree)/drivers/power/supply/
 subdir-ccflags-y += -I$(srctree)/drivers/misc/mediatek/rt-regmap/
+subdir-ccflags-y += -I$(srctree)/drivers/misc/mediatek/typec/tcpc/inc/
 subdir-ccflags-y += -I$(srctree)/drivers/mfd/
 
 obj-$(CONFIG_TCPC_MT6360)		+= tcpc_mt6360.o
