@@ -50,7 +50,9 @@ do {                                        \
 
 #if defined(XM_CHG_DFS_FEATURE)
 #include <linux/bitops.h>
+#if IS_ENABLED(CONFIG_MIEV)
 #include <miev/mievent.h>
+#endif
 #include "mtk_gauge.h"
 #include "mtk_battery.h"
 #include "middleware/battery_secret_manager/inc/battery_secret_class.h"
