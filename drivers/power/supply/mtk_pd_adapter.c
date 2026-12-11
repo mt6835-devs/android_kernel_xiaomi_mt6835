@@ -10,9 +10,18 @@
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
+#include <linux/stat.h>
+#include <linux/ctype.h>
+#include <linux/irq.h>
+#include <linux/irqdesc.h>	/*irq_to_desc*/
+#include <linux/vmalloc.h>
+#include <linux/preempt.h>
+#include <linux/delay.h>
 
 #include <tcpm.h>
 #include "adapter_class.h"
+
+int get_apdo_regain;
 
 struct info_notifier_block {
 	struct notifier_block nb;
@@ -29,22 +38,7 @@ struct mtk_pd_adapter_info {
 	struct info_notifier_block *pd_nb;
 	bool force_cv;
 	struct adapter_device *adapter;
-};
-
-static enum adapter_event pd_connect_tbl[] = {
-	MTK_PD_CONNECT_NONE,
-	MTK_PD_CONNECT_TYPEC_ONLY_SNK,
-	MTK_PD_CONNECT_TYPEC_ONLY_SNK,
-	MTK_PD_CONNECT_NONE,
-	MTK_PD_CONNECT_PE_READY_SNK,
-	MTK_PD_CONNECT_NONE,
-	MTK_PD_CONNECT_PE_READY_SNK_PD30,
-	MTK_PD_CONNECT_NONE,
-	MTK_PD_CONNECT_PE_READY_SNK_APDO,
-	MTK_PD_CONNECT_HARD_RESET,
-	MTK_PD_CONNECT_SOFT_RESET,
-	MTK_PD_CONNECT_TYPEC_ONLY_SNK,
-	MTK_PD_CONNECT_TYPEC_ONLY_SNK,
+        struct tcpm_svid_list *adapter_svid_list;
 };
 
 struct apdo_pps_range {
@@ -76,11 +70,70 @@ static inline int to_mtk_adapter_ret(int tcpm_ret)
 	}
 }
 
+enum mtk_pd_connect_type {
+	MTK_PD_CONNECT_NONE,
+	MTK_PD_CONNECT_HARD_RESET,
+	MTK_PD_CONNECT_SOFT_RESET,
+	MTK_PD_CONNECT_PE_READY_SNK,
+	MTK_PD_CONNECT_PE_READY_SNK_PD30,
+	MTK_PD_CONNECT_PE_READY_SNK_APDO,
+	MTK_PD_CONNECT_TYPEC_ONLY_SNK,
+};
+
+static enum mtk_pd_connect_type pd_connect_tbl[] = {
+	MTK_PD_CONNECT_NONE,
+	MTK_PD_CONNECT_TYPEC_ONLY_SNK,
+	MTK_PD_CONNECT_TYPEC_ONLY_SNK,
+	MTK_PD_CONNECT_NONE,
+	MTK_PD_CONNECT_PE_READY_SNK,
+	MTK_PD_CONNECT_NONE,
+	MTK_PD_CONNECT_PE_READY_SNK_PD30,
+	MTK_PD_CONNECT_NONE,
+	MTK_PD_CONNECT_PE_READY_SNK_APDO,
+	MTK_PD_CONNECT_HARD_RESET,
+	MTK_PD_CONNECT_SOFT_RESET,
+	MTK_PD_CONNECT_TYPEC_ONLY_SNK,
+	MTK_PD_CONNECT_TYPEC_ONLY_SNK,
+};
+
+static int pd_type_to_adapter_event(int pd_type)
+{
+	switch (pd_type) {
+	case MTK_PD_CONNECT_TYPEC_ONLY_SNK:
+		return TA_DETECT_FAIL;
+	case MTK_PD_CONNECT_PE_READY_SNK:
+	case MTK_PD_CONNECT_PE_READY_SNK_PD30:
+	case MTK_PD_CONNECT_PE_READY_SNK_APDO:
+		return TA_ATTACH;
+	case MTK_PD_CONNECT_HARD_RESET:
+		return TA_HARD_RESET;
+	case MTK_PD_CONNECT_SOFT_RESET:
+		return TA_SOFT_RESET;
+	default:
+		return TA_DETACH;
+	}
+}
+
+static int pd_type_to_cap_type(int pd_type)
+{
+	switch (pd_type) {
+	case MTK_PD_CONNECT_PE_READY_SNK:
+	case MTK_PD_CONNECT_PE_READY_SNK_PD30:
+		return MTK_PD;
+	case MTK_PD_CONNECT_PE_READY_SNK_APDO:
+		return MTK_PD_APDO;
+	default:
+		break;
+	}
+	return MTK_CAP_TYPE_UNKNOWN;
+}
+
 static void find_active_idx_and_notification(struct mtk_pd_adapter_info *info,
 					     int report_idx)
 {
 	int i = 0, active_idx = 0, pre_active_idx = info->active_idx;
 	struct adapter_device *adapter = info->adapter;
+	unsigned long evt = pd_type_to_adapter_event(info->pd_type[active_idx]);
 
 	/* lower index has higher priority */
 	for (i = 0; i < info->nr_port; i++) {
@@ -101,13 +154,9 @@ static void find_active_idx_and_notification(struct mtk_pd_adapter_info *info,
 			srcu_notifier_call_chain(&adapter->evt_nh,
 						 MTK_PD_CONNECT_NONE,
 						 &pre_active_idx);
-		srcu_notifier_call_chain(&adapter->evt_nh,
-					 info->pd_type[active_idx],
-					 &active_idx);
+		srcu_notifier_call_chain(&adapter->evt_nh, evt, &active_idx);
 	} else if (report_idx == active_idx) {
-		srcu_notifier_call_chain(&adapter->evt_nh,
-					 info->pd_type[active_idx],
-					 &active_idx);
+		srcu_notifier_call_chain(&adapter->evt_nh, evt, &active_idx);
 	}
 
 	info->active_idx = active_idx;
@@ -131,11 +180,36 @@ static int pd_tcp_notifier_call(struct notifier_block *nb,
 		dev_info(info->dev, "%s pd state = %d\n",
 				    __func__, noti->pd_state.connected);
 		mutex_lock(&info->idx_lock);
-		if (noti->pd_state.connected >= ARRAY_SIZE(pd_connect_tbl))
+		switch(noti->pd_state.connected) {
+		case PD_CONNECT_NONE:
 			info->pd_type[idx] = MTK_PD_CONNECT_NONE;
-		else
-			info->pd_type[idx] =
-				pd_connect_tbl[noti->pd_state.connected];
+			info->adapter->adapter_id = 0;
+			info->adapter->adapter_svid = 0;
+			info->adapter->uvdm_state = USBPD_UVDM_DISCONNECT;
+			info->adapter->verifed = 0;
+			info->adapter->verify_process = 0;
+                        info->adapter->apdo_max = 0;
+			break;
+                case PD_CONNECT_HARD_RESET:
+			info->pd_type[idx] = MTK_PD_CONNECT_NONE;
+			info->adapter->adapter_id = 0;
+			info->adapter->adapter_svid = 0;
+			info->adapter->uvdm_state = USBPD_UVDM_DISCONNECT;
+			info->adapter->verifed = 0;
+			info->adapter->verify_process = 0;
+                        info->adapter->apdo_max = 0;
+			break;
+		case PD_CONNECT_PE_READY_SNK:
+		case PD_CONNECT_PE_READY_SNK_PD30:
+			info->adapter->uvdm_state = USBPD_UVDM_CONNECT;
+			info->pd_type[idx] = pd_connect_tbl[noti->pd_state.connected];
+			break;
+		case PD_CONNECT_PE_READY_SNK_APDO:
+			info->adapter->uvdm_state = USBPD_UVDM_CONNECT;
+			info->pd_type[idx] = pd_connect_tbl[noti->pd_state.connected];
+			break;
+		}
+
 		find_active_idx_and_notification(info, idx);
 		mutex_unlock(&info->idx_lock);
 		break;
@@ -165,19 +239,391 @@ static int pd_tcp_notifier_call(struct notifier_block *nb,
 		srcu_notifier_call_chain(&adapter->evt_nh, MTK_TYPEC_WD_STATUS,
 					 &noti->wd_status.water_detected);
 		break;
+	case TCP_NOTIFY_CVDM:
+		pr_info("%s: tcpc received uvdm message.\n", __func__);
+		srcu_notifier_call_chain(&adapter->evt_nh,
+			MTK_PD_CVDM, &noti->cvdm_msg);
+		break;
+	case TCP_NOTIFY_SINK_VBUS:
+		dev_info(info->dev, "%s: sink vbus mv:%d, ma:%d, type:%d\n",
+			__func__, noti->vbus_state.mv, noti->vbus_state.ma,
+			noti->vbus_state.type);
+		if (noti->vbus_state.type & TCP_VBUS_CTRL_PD_DETECT)
+			srcu_notifier_call_chain(&adapter->evt_nh,
+					 MTK_SINK_VBUS, &noti->vbus_state.ma);
+		break;
 	}
 
 	return NOTIFY_OK;
+}
+
+static int pd_set_cap_xm(struct adapter_device *dev, enum adapter_cap_type type,
+		int mV, int mA)
+{
+	int ret = MTK_ADAPTER_OK;
+	int tcpm_ret = TCPM_SUCCESS;
+	int active_idx = 0;
+	struct mtk_pd_adapter_info *info = NULL;
+
+	info = (struct mtk_pd_adapter_info *)adapter_dev_get_drvdata(dev);
+	if (info == NULL || info->tcpc == NULL) {
+		pr_err("[%s] info null\n", __func__);
+		return -1;
+	}
+
+	mutex_lock(&info->idx_lock);
+	active_idx = info->active_idx;
+	mutex_unlock(&info->idx_lock);
+
+	if (info->adapter->verify_process) {
+		pr_err("verify_processing, skip pd_set_cap_xm\n");
+		return -1;
+	}
+
+	if (type == MTK_PD_APDO_START)
+		tcpm_ret = tcpm_set_apdo_charging_policy(info->tcpc[active_idx],
+			(DPM_CHARGING_POLICY_PPS | DPM_CHARGING_POLICY_IGNORE_MISMATCH_CURR), mV, mA, NULL);
+	else if (type == MTK_PD_APDO_END)
+		tcpm_ret = tcpm_set_pd_charging_policy(info->tcpc[active_idx], DPM_CHARGING_POLICY_VSAFE5V, NULL);
+	else if (type == MTK_PD_APDO)
+		tcpm_ret = tcpm_dpm_pd_request(info->tcpc[active_idx], mV, mA, NULL);
+	else if (type == MTK_PD)
+		tcpm_ret = tcpm_dpm_pd_request(info->tcpc[active_idx], mV, mA, NULL);
+
+	pr_err("[%s] type:%d mV:%d mA:%d ret:%d\n", __func__, type, mV, mA, tcpm_ret);
+
+
+	if (tcpm_ret == TCP_DPM_RET_REJECT)
+		return MTK_ADAPTER_REJECT;
+	else if (tcpm_ret == TCP_DPM_RET_DENIED_INVALID_REQUEST)
+		return MTK_ADAPTER_ADJUST;
+	else if (tcpm_ret != 0)
+		return MTK_ADAPTER_ERROR;
+
+	return ret;
+}
+
+static int pd_set_pd_verify_process(struct adapter_device *dev, int verifying)
+{
+	struct mtk_pd_adapter_info *info = NULL;
+	int ret = 0;
+
+	info = (struct mtk_pd_adapter_info *)adapter_dev_get_drvdata(dev);
+	if (info == NULL || info->tcpc == NULL) {
+		pr_err("[%s] info null\n", __func__);
+		return -1;
+	}
+
+	pr_err("[%s] pd verify in process:%d\n", __func__, verifying);
+//	ret = usb_set_property(USB_PROP_PD_VERIFYING, verifying);
+//	ret = usb_set_property(USB_PROP_PD_VERIFY_DONE, !verifying);
+
+	return ret;
+}
+
+static int pd_get_svid(struct adapter_device *dev)
+{
+	struct mtk_pd_adapter_info *info;
+	struct pd_source_cap_ext cap_ext;
+	int ret;
+	int i = 0;
+	int active_idx = 0;
+	uint32_t pd_vdos[8];
+
+	info = (struct mtk_pd_adapter_info *)adapter_dev_get_drvdata(dev);
+	if (info == NULL)
+		return MTK_ADAPTER_ERROR;
+
+	mutex_lock(&info->idx_lock);
+	active_idx = info->active_idx;
+	mutex_unlock(&info->idx_lock);
+
+	pr_info("%s: enter\n", __func__);
+	if (info->adapter->adapter_svid != 0)
+		return MTK_ADAPTER_OK;
+
+	if (info->adapter_svid_list == NULL) {
+		if (in_interrupt()) {
+			info->adapter_svid_list = kmalloc(sizeof(struct tcpm_svid_list), GFP_ATOMIC);
+		} else {
+			info->adapter_svid_list = kmalloc(sizeof(struct tcpm_svid_list), GFP_KERNEL);
+		}
+		if (info->adapter_svid_list == NULL)
+			pr_err("[%s] adapter_svid_list is still NULL!\n", __func__);
+	}
+
+	ret = tcpm_inquire_pd_partner_inform(info->tcpc[active_idx], pd_vdos);
+	if (ret == TCPM_SUCCESS) {
+		pr_info("find adapter id success.\n");
+		for (i = 0; i < 8; i++)
+			pr_info("VDO[%d] : %08x\n", i, pd_vdos[i]);
+
+		info->adapter->adapter_svid = pd_vdos[0] & 0x0000FFFF;
+		info->adapter->adapter_id = pd_vdos[2] & 0x0000FFFF;
+		pr_info("adapter_svid = %04x\n", info->adapter->adapter_svid);
+		pr_info("adapter_id = %08x\n", info->adapter->adapter_id);
+
+		ret = tcpm_inquire_pd_partner_svids(info->tcpc[active_idx], info->adapter_svid_list);
+		pr_info("[%s] tcpm_inquire_pd_partner_svids, ret=%d!\n", __func__, ret);
+		if (ret == TCPM_SUCCESS) {
+			pr_info("discover svid number is %d\n", info->adapter_svid_list->cnt);
+			for (i = 0; i < info->adapter_svid_list->cnt; i++) {
+				pr_info("SVID[%d] : %04x\n", i, info->adapter_svid_list->svids[i]);
+				if (info->adapter_svid_list->svids[i] == USB_PD_MI_SVID)
+					info->adapter->adapter_svid = USB_PD_MI_SVID;
+			}
+		}
+	} else {
+		ret = tcpm_dpm_pd_get_source_cap_ext(info->tcpc[active_idx],
+			NULL, &cap_ext);
+		if (ret == TCPM_SUCCESS) {
+			info->adapter->adapter_svid = cap_ext.vid & 0x0000FFFF;
+			info->adapter->adapter_id = cap_ext.pid & 0x0000FFFF;
+			info->adapter->adapter_fw_ver = cap_ext.fw_ver & 0x0000FFFF;
+			info->adapter->adapter_hw_ver = cap_ext.hw_ver & 0x0000FFFF;
+			pr_info("adapter_svid = %04x\n", info->adapter->adapter_svid);
+			pr_info("adapter_id = %08x\n", info->adapter->adapter_id);
+			pr_info("adapter_fw_ver = %08x\n", info->adapter->adapter_fw_ver);
+			pr_info("adapter_hw_ver = %08x\n", info->adapter->adapter_hw_ver);
+		} else {
+			pr_err("[%s] get adapter message failed!\n", __func__);
+			return MTK_ADAPTER_ERROR;
+		}
+	}
+
+	return MTK_ADAPTER_OK;
+}
+
+#define BSWAP_32(x) \
+	(u32)((((u32)(x) & 0xff000000) >> 24) | \
+			(((u32)(x) & 0x00ff0000) >> 8) | \
+			(((u32)(x) & 0x0000ff00) << 8) | \
+			(((u32)(x) & 0x000000ff) << 24))
+
+static void usbpd_sha256_bitswap32(unsigned int *array, int len)
+{
+	int i;
+
+	for (i = 0; i < len; i++)
+		array[i] = BSWAP_32(array[i]);
+}
+
+static void charToint(char *str, int input_len, unsigned int *out, unsigned int *outlen)
+{
+	int i;
+
+	if (outlen != NULL)
+		*outlen = 0;
+	for (i = 0; i < (input_len / 4 + 1); i++) {
+		out[i] = ((str[i*4 + 3] * 0x1000000) |
+				(str[i*4 + 2] * 0x10000) |
+				(str[i*4 + 1] * 0x100) |
+				str[i*4]);
+		*outlen = *outlen + 1;
+	}
+
+	pr_info("%s: outlen = %d\n", __func__, *outlen);
+	for (i = 0; i < *outlen; i++)
+		pr_info("%s: out[%d] = %08x\n", __func__, i, out[i]);
+	pr_info("%s: char to int done.\n", __func__);
+}
+
+
+static int tcp_dpm_event_cb_uvdm(struct tcpc_device *tcpc, int ret,
+				 struct tcp_dpm_event *event)
+{
+	int i;
+	struct tcp_dpm_custom_vdm_data cvdm_data = event->tcp_dpm_data.cvdm_data;
+
+	pr_info("%s: vdm_data.cnt = %d\n", __func__, cvdm_data.cnt);
+	for (i = 0; i < cvdm_data.cnt; i++)
+		pr_info("%s cvdm_data.data[%d] = 0x%08x", __func__, i,
+			cvdm_data.data[i]);
+	return 0;
+}
+
+const struct tcp_dpm_event_cb_data cb_data = {
+	.event_cb = tcp_dpm_event_cb_uvdm,
+};
+
+static int pd_request_vdm_cmd(struct adapter_device *dev,
+	enum uvdm_state cmd,
+	unsigned char *data,
+	unsigned int data_len)
+{
+	u32 vdm_hdr = 0;
+	int rc = 0;
+	struct tcp_dpm_custom_vdm_data *vdm_data;
+	struct mtk_pd_adapter_info *info;
+	unsigned int *int_data;
+	unsigned int outlen;
+	int i;
+	int active_idx = 0;
+
+	if (in_interrupt()) {
+		int_data = kmalloc(40, GFP_ATOMIC);
+		vdm_data = kmalloc(sizeof(*vdm_data), GFP_ATOMIC);
+		pr_info("%s: kmalloc atomic ok.\n", __func__);
+	} else {
+		int_data = kmalloc(40, GFP_KERNEL);
+		vdm_data = kmalloc(sizeof(*vdm_data), GFP_KERNEL);
+		pr_info("%s: kmalloc kernel ok.\n", __func__);
+	}
+	memset(int_data, 0, 40);
+
+	charToint(data, data_len, int_data, &outlen);
+
+	info = (struct mtk_pd_adapter_info *)adapter_dev_get_drvdata(dev);
+	if (info == NULL || info->tcpc == NULL) {
+		rc = MTK_ADAPTER_ERROR;
+		goto done;
+	}
+
+	mutex_lock(&info->idx_lock);
+	active_idx = info->active_idx;
+	mutex_unlock(&info->idx_lock);
+
+	vdm_hdr = VDM_HDR(info->adapter->adapter_svid, USBPD_VDM_REQUEST, cmd);
+	vdm_data->wait_resp = true;
+	vdm_data->data[0] = vdm_hdr;
+
+	switch (cmd) {
+	case USBPD_UVDM_CHARGER_VERSION:
+	case USBPD_UVDM_CHARGER_TEMP:
+	case USBPD_UVDM_CHARGER_VOLTAGE:
+		vdm_data->cnt = 1;
+		rc = tcpm_dpm_send_custom_vdm(info->tcpc[active_idx], vdm_data, &cb_data);//&tcp_dpm_evt_cb_null
+		if (rc < 0) {
+			pr_err("failed to send %d\n", cmd);
+			goto done;
+		}
+		break;
+	case USBPD_UVDM_VERIFIED:
+	case USBPD_UVDM_REMOVE_COMPENSATION:
+		vdm_data->cnt = 1 + USBPD_UVDM_VERIFIED_LEN;
+
+		for (i = 0; i < USBPD_UVDM_VERIFIED_LEN; i++)
+			vdm_data->data[i + 1] = int_data[i];
+		pr_info("verify-0: %08x\n", vdm_data->data[1]);
+
+		rc = tcpm_dpm_send_custom_vdm(info->tcpc[active_idx], vdm_data, &cb_data);//&tcp_dpm_evt_cb_null
+		if (rc < 0) {
+			pr_err("failed to send %d\n", cmd);
+			goto done;
+		}
+		break;
+	case USBPD_UVDM_SESSION_SEED:
+	case USBPD_UVDM_AUTHENTICATION:
+	case USBPD_UVDM_REVERSE_AUTHEN:
+		usbpd_sha256_bitswap32(int_data, USBPD_UVDM_SS_LEN);
+		vdm_data->cnt = 1 + USBPD_UVDM_SS_LEN;
+		for (i = 0; i < USBPD_UVDM_SS_LEN; i++)
+			vdm_data->data[i + 1] = int_data[i];
+
+		for (i = 0; i < USBPD_UVDM_SS_LEN; i++)
+			pr_info("%08x\n", vdm_data->data[i+1]);
+
+		rc = tcpm_dpm_send_custom_vdm(info->tcpc[active_idx], vdm_data, &cb_data);//&tcp_dpm_evt_cb_null
+		if (rc < 0) {
+			pr_err("failed to send %d\n", cmd);
+			goto done;
+		}
+		break;
+	default:
+		pr_err("cmd:%d is not support\n", cmd);
+		break;
+	}
+
+done:
+	if (int_data != NULL)
+		kfree(int_data);
+	if (vdm_data != NULL)
+		kfree(vdm_data);
+	return rc;
+}
+
+static int pd_get_power_role(struct adapter_device *dev)
+{
+	struct mtk_pd_adapter_info *info;
+	int active_idx = 0;
+
+	info = (struct mtk_pd_adapter_info *)adapter_dev_get_drvdata(dev);
+	if (info == NULL || info->tcpc == NULL)
+		return MTK_ADAPTER_ERROR;
+
+	mutex_lock(&info->idx_lock);
+	active_idx = info->active_idx;
+	mutex_unlock(&info->idx_lock);
+
+	info->adapter->role = tcpm_inquire_pd_power_role(info->tcpc[active_idx]);
+	pr_err("[%s] power role is %d\n", __func__, info->adapter->role);
+	return MTK_ADAPTER_OK;
+}
+
+static int pd_get_current_state(struct adapter_device *dev)
+{
+	struct mtk_pd_adapter_info *info;
+	int active_idx = 0;
+
+	info = (struct mtk_pd_adapter_info *)adapter_dev_get_drvdata(dev);
+	if (info == NULL || info->tcpc == NULL)
+		return MTK_ADAPTER_ERROR;
+
+	mutex_lock(&info->idx_lock);
+	active_idx = info->active_idx;
+	mutex_unlock(&info->idx_lock);
+
+	info->adapter->current_state = tcpm_inquire_pd_state_curr(info->tcpc[active_idx]);
+	pr_err("[%s] current state is %d\n", __func__, info->adapter->current_state);
+	return MTK_ADAPTER_OK;
+}
+
+static int pd_get_pdos(struct adapter_device *dev)
+{
+	struct mtk_pd_adapter_info *info;
+	struct tcpm_power_cap cap;
+	int ret, i;
+	int active_idx = 0;
+
+	info = (struct mtk_pd_adapter_info *)adapter_dev_get_drvdata(dev);
+	if (info == NULL || info->tcpc == NULL)
+		return MTK_ADAPTER_ERROR;
+
+	mutex_lock(&info->idx_lock);
+	active_idx = info->active_idx;
+	mutex_unlock(&info->idx_lock);
+
+        for (i = 0; i < 3; i++) {
+                ret = tcpm_inquire_pd_source_cap(info->tcpc[active_idx], &cap);
+                if (!ret) {
+                        break;
+                } else {
+                        pr_err("[%s] tcpm_inquire_pd_source_cap is %d.\n", __func__, ret);
+                        msleep(100);
+                }
+        }
+
+        if (ret) {
+                return MTK_ADAPTER_ERROR;
+        }
+
+	for (i = 0; i < 7; i++) {
+		info->adapter->received_pdos[i] = cap.pdos[i];
+		pr_err("[%s]: pdo[%d] { received_pdos is %08x, cap.pdos is %08x}\n",
+			__func__, i, info->adapter->received_pdos[i], cap.pdos[i]);
+	}
+
+	return MTK_ADAPTER_OK;
 }
 
 static int pd_get_property(struct adapter_device *dev,
 			   enum adapter_property pro)
 {
 	struct mtk_pd_adapter_info *info = adapter_dev_get_drvdata(dev);
-	int ret = -EINVAL;
+	int ret;
 
 	if (info == NULL)
-		return ret;
+		return -EINVAL;
 
 	switch (pro) {
 	case TYPEC_RP_LEVEL:
@@ -186,13 +632,20 @@ static int pd_get_property(struct adapter_device *dev,
 				info->tcpc[info->active_idx]);
 		mutex_unlock(&info->idx_lock);
 		break;
-	case PD_TYPE:
+	case CAP_TYPE:
 		mutex_lock(&info->idx_lock);
-		ret = info->pd_type[info->active_idx];
+		ret = pd_type_to_cap_type(info->pd_type[info->active_idx]);
+		mutex_unlock(&info->idx_lock);
+		break;
+	/*Ryan*/
+	case PD_SRC_PDO_SUPPORT_USB_SUSPEND:
+		mutex_lock(&info->idx_lock);
+		ret = tcpm_inquire_dpm_flags(info->tcpc[info->active_idx])
+		& DPM_FLAGS_PARTNER_USB_SUSPEND;
 		mutex_unlock(&info->idx_lock);
 		break;
 	default:
-		break;
+		return -EINVAL;
 	}
 
 	return ret;
@@ -224,7 +677,7 @@ static int pd_set_cap(struct adapter_device *dev, enum adapter_cap_type type,
 		      int mV, int mA)
 {
 	struct mtk_pd_adapter_info *info = adapter_dev_get_drvdata(dev);
-	int ret = MTK_ADAPTER_ERROR, active_idx = 0;
+	int ret = (int) MTK_ADAPTER_ERROR, active_idx = 0;
 
 	if (info == NULL)
 		return ret;
@@ -233,11 +686,14 @@ static int pd_set_cap(struct adapter_device *dev, enum adapter_cap_type type,
 	active_idx = info->active_idx;
 	mutex_unlock(&info->idx_lock);
 
-	dev_info(info->dev, "%s type:%d %dmV %dmA\n", __func__, type, mV, mA);
+	if (info->adapter->verify_process) {
+		pr_err("verify_processing, skip pd_set_cap_xm\n");
+		return -1;
+	}
 
 	if (type == MTK_PD_APDO_START)
 		ret = tcpm_set_apdo_charging_policy(info->tcpc[active_idx],
-						    DPM_CHARGING_POLICY_PPS,
+							(DPM_CHARGING_POLICY_PPS | DPM_CHARGING_POLICY_IGNORE_MISMATCH_CURR),
 						    mV, mA, NULL);
 	else {
 		if (type == MTK_PD_APDO_END)
@@ -245,6 +701,7 @@ static int pd_set_cap(struct adapter_device *dev, enum adapter_cap_type type,
 						      NULL);
 		ret = tcpm_dpm_pd_request(info->tcpc[active_idx], mV, mA, NULL);
 	}
+	dev_info(info->dev, "%s type:%d %dmV %dmA, ret=%d\n", __func__, type, mV, mA, ret);
 
 	return to_mtk_adapter_ret(ret);
 }
@@ -260,7 +717,7 @@ repeat:
 	ret = tcpm_inquire_pd_source_apdo(info->tcpc[active_idx],
 					  TCPM_POWER_CAP_APDO_TYPE_PPS,
 					  &cap_idx, &apdo_cap);
-	if (ret != TCPM_SUCCESS)
+	if (ret != (int) TCPM_SUCCESS)
 		goto out;
 
 	/* If TA has PDP, we set pwr_limit as true */
@@ -294,34 +751,38 @@ out:
 static inline int pd_get_cap_pdo(struct mtk_pd_adapter_info *info,
 				 int active_idx, struct adapter_power_cap *cap)
 {
-	struct tcpm_remote_power_cap pd_cap;
-	int ret = 0, i = 0, j = 0;
+	struct tcpm_remote_power_cap pd_cap = {0};
+	int ret = 0, i = 0;// j = 0;
+	int apdo_max = 0;
+	int adapter_imax = 0;
+
+	pd_cap.nr = 0;
+	pd_cap.selected_cap_idx = 0;
 
 	ret = tcpm_get_remote_power_cap(info->tcpc[active_idx], &pd_cap);
-	if (ret != TCPM_SUCCESS || pd_cap.nr == 0)
+	if (ret != (int) TCPM_SUCCESS || pd_cap.nr == 0)
 		return MTK_ADAPTER_ERROR;
 
 	dev_info(info->dev, "%s nr:%d idx:%d\n",
 			    __func__, pd_cap.nr, pd_cap.selected_cap_idx);
-	cap->selected_cap_idx = pd_cap.selected_cap_idx - 1;
-	for (i = 0, j = 0; i < pd_cap.nr && j < ADAPTER_CAP_MAX_NR; i++) {
-		if (pd_cap.type[i] != TCPM_POWER_CAP_VAL_TYPE_FIXED)
-			continue;
 
-		cap->max_mv[j] = pd_cap.max_mv[i];
-		cap->min_mv[j] = pd_cap.min_mv[i];
-		cap->ma[j] = pd_cap.ma[i];
-		cap->maxwatt[j] = pd_cap.max_mv[i] * pd_cap.ma[i];
-		cap->minwatt[j] = pd_cap.min_mv[i] * pd_cap.ma[i];
-		cap->type[j] = MTK_PD;
-		j++;
-	}
-	cap->nr = j;
-	dev_notice(info->dev, "%s cap number = %d\n", __func__, cap->nr);
-	for (i = 0; i < cap->nr; i++) {
-		dev_info(info->dev, "%s cap[%d], %dmV, %dmA, %duW\n",
-				    __func__, i, cap->max_mv[i],
-				    cap->ma[i], cap->maxwatt[i]);
+        if (pd_cap.nr != 0) {
+		cap->nr = pd_cap.nr;
+		cap->selected_cap_idx = pd_cap.selected_cap_idx - 1;
+		for (i = 0; i < pd_cap.nr; i++) {
+			cap->ma[i] = pd_cap.ma[i];
+			cap->max_mv[i] = pd_cap.max_mv[i];
+			cap->min_mv[i] = pd_cap.min_mv[i];
+			cap->maxwatt[i] = cap->max_mv[i] * cap->ma[i];
+			cap->type[i] = pd_cap.type[i];
+			if (cap->maxwatt[i] > apdo_max && cap->type[i] == 3)
+				apdo_max = cap->maxwatt[i];
+			if (cap->ma[i] > adapter_imax)
+				adapter_imax = cap->ma[i];
+			dev_err(info->dev, "[%s]VBUS = [%d,%d], IBUS = %d, WATT = %d, TYPE = %d\n", __func__,
+					cap->min_mv[i], cap->max_mv[i], cap->ma[i],
+					cap->maxwatt[i], cap->type[i]);
+		}
 	}
 
 	return cap->nr ? MTK_ADAPTER_OK : MTK_ADAPTER_ERROR;
@@ -331,8 +792,11 @@ static int pd_get_cap(struct adapter_device *dev, enum adapter_cap_type type,
 		      struct adapter_power_cap *cap)
 {
 	struct mtk_pd_adapter_info *info = adapter_dev_get_drvdata(dev);
-	int ret = MTK_ADAPTER_ERROR, active_idx = 0;
+	int ret = (int) MTK_ADAPTER_ERROR, active_idx = 0;
+#if 0
 	struct pd_source_cap_ext src_cap_ext;
+#endif
+	int timeout = 0;
 
 	if (info == NULL)
 		return ret;
@@ -343,16 +807,40 @@ static int pd_get_cap(struct adapter_device *dev, enum adapter_cap_type type,
 
 	memset(cap, 0, sizeof(*cap));
 
+#if 0
 	ret = tcpm_dpm_pd_get_source_cap_ext(info->tcpc[active_idx],
 					     NULL, &src_cap_ext);
-	if (ret == TCP_DPM_RET_SUCCESS)
+	if (ret == (int) TCP_DPM_RET_SUCCESS)
 		cap->pdp = src_cap_ext.source_pdp;
-
+#endif
 	if (type == MTK_PD_APDO)
 		ret = pd_get_cap_apdo(info, active_idx, cap);
 	else if (type == MTK_PD)
+APDO_REGAIN:
 		ret = pd_get_cap_pdo(info, active_idx, cap);
-	else
+	else if (type == MTK_PD_APDO_REGAIN) {
+		get_apdo_regain = 0;
+		ret = tcpm_dpm_pd_get_source_cap(info->tcpc[active_idx], NULL);
+		pr_err("[%s] ret=%d\n", __func__, ret);
+		if (ret == TCPM_SUCCESS) {
+  			while (timeout < 10) {
+ 				if (get_apdo_regain) {
+ 					pr_err("[%s] ready to get pps info!\n", __func__);
+					goto APDO_REGAIN;
+ 				} else {
+ 					msleep(100);
+  					timeout++;
+ 				}
+  				}
+ 			pr_err("[%s] ready to get pps info - for test!\n", __func__);
+ 			goto APDO_REGAIN;
+		} else {
+  			pr_err("[%s] tcpm_dpm_pd_get_source_cap failed!\n", __func__);
+			return -EINVAL;
+		}
+	} else if (type == MTK_CAP_TYPE_UNKNOWN) {
+		pr_err("[%s] xiaomi pd adapter auth failed\n", __func__);
+	} else
 		ret = MTK_ADAPTER_ERROR;
 
 	return ret;
@@ -392,7 +880,6 @@ static int pd_authentication(struct adapter_device *dev,
 	int ret = MTK_ADAPTER_ERROR, active_idx = 0, i = 0;
 	struct tcpm_power_cap_val apdo_cap, selected_apdo_cap;
 	uint8_t cap_idx = 0, apdo_idx = 0;
-	struct pd_source_cap_ext src_cap_ext;
 	u32 prog_mv = 0;
 	int vta_meas = 0, ita_meas = 0;
 	struct adapter_status status;
@@ -426,7 +913,7 @@ repeat:
 	ret = tcpm_inquire_pd_source_apdo(info->tcpc[active_idx],
 					  TCPM_POWER_CAP_APDO_TYPE_PPS,
 					  &cap_idx, &apdo_cap);
-	if (ret != TCPM_SUCCESS) {
+	if (ret != (int) TCPM_SUCCESS) {
 		if (apdo_idx == 0)
 			dev_notice(info->dev, "%s inquire pd apdo fail(%d)\n",
 					      __func__, ret);
@@ -458,31 +945,23 @@ stop_repeat:
 	data->vta_max = selected_apdo_cap.max_mv;
 	data->ita_max = selected_apdo_cap.ma;
 	data->pwr_lmt = !!selected_apdo_cap.pwr_limit;
-	data->support_meas_cap = true;
+	data->support_meas_cap = false;  //for fix huawei P0013-40W reset
 	data->support_status = true;
 	data->support_cc = true;
 	data->vta_step = 20;
 	data->ita_step = 50;
 	data->ita_gap_per_vstep = 200;
-	ret = tcpm_dpm_pd_get_source_cap_ext(info->tcpc[active_idx],
-					     NULL, &src_cap_ext);
-	if (ret == TCP_DPM_RET_SUCCESS) {
-		data->pdp = src_cap_ext.source_pdp;
-		if (data->pdp > 0 && !data->pwr_lmt)
-			data->pwr_lmt = true;
-	} else {
-		dev_info(info->dev, "%s inquire pdp fail(%d)\n", __func__, ret);
-		if (data->pwr_lmt) {
-			for (i = 0; i < ARRAY_SIZE(apdo_pps_tbl); i++) {
-				if (apdo_pps_tbl[i].max_mv < data->vta_max)
-					continue;
-				prog_mv = min_t(u32, apdo_pps_tbl[i].prog_mv,
-						data->vta_max);
-				data->pdp = prog_mv * data->ita_max / 1000000;
-			}
-		}
+
+	for (i = 0; i < ARRAY_SIZE(apdo_pps_tbl); i++) {
+		if (apdo_pps_tbl[i].max_mv < data->vta_max)
+			continue;
+		prog_mv = min_t(u32, apdo_pps_tbl[i].prog_mv,
+				data->vta_max);
+		data->pdp = prog_mv * data->ita_max / 1000000;
+                dev->apdo_max = data->pdp;
 	}
-	ret = pd_set_cap(dev, MTK_PD_APDO_START, 5000, 3000);
+
+	ret = pd_set_cap(dev, MTK_PD_APDO_START, max(data->vta_min, 5000), data->ita_max);
 	if (ret != MTK_ADAPTER_OK)
 		goto out;
 	ret = pd_get_output(dev, &vta_meas, &ita_meas);
@@ -494,7 +973,7 @@ stop_repeat:
 	    ita_meas == PPS_STATUS_ITA_NOTSUPP) {
 		data->support_meas_cap = false;
 		data->support_cc = false;
-		ret = MTK_ADAPTER_OK;
+		// ret = MTK_ADAPTER_OK;
 	}
 	ret = pd_get_status(dev, &status);
 	if (ret == MTK_ADAPTER_NOT_SUPPORT) {
@@ -515,7 +994,7 @@ out:
 static int pd_is_cc(struct adapter_device *dev, bool *cc)
 {
 	struct mtk_pd_adapter_info *info = adapter_dev_get_drvdata(dev);
-	int ret = MTK_ADAPTER_ERROR, active_idx = 0;
+	int ret = (int) MTK_ADAPTER_ERROR, active_idx = 0;
 	struct pd_pps_status pps_status;
 
 	if (info == NULL)
@@ -527,7 +1006,7 @@ static int pd_is_cc(struct adapter_device *dev, bool *cc)
 
 	ret = tcpm_dpm_pd_get_pps_status(info->tcpc[active_idx], NULL,
 					 &pps_status);
-	if (ret == TCP_DPM_RET_SUCCESS)
+	if (ret == (int) TCP_DPM_RET_SUCCESS)
 		*cc = !!(pps_status.real_time_flags & PD_PPS_FLAGS_CFF);
 
 	return to_mtk_adapter_ret(ret);
@@ -571,6 +1050,13 @@ static struct adapter_ops adapter_ops = {
 	.set_wdt = pd_set_wdt,
 	.enable_wdt = pd_enable_wdt,
 	.send_hardreset = pd_send_hardreset,
+	.set_cap_xm = pd_set_cap_xm,
+	.get_svid = pd_get_svid,
+	.request_vdm_cmd = pd_request_vdm_cmd,
+	.get_power_role = pd_get_power_role,
+	.get_pd_current_state = pd_get_current_state,
+	.get_pdos = pd_get_pdos,
+	.set_pd_verify_process = pd_set_pd_verify_process,
 };
 
 static void mtk_pd_adapter_remove_helper(struct mtk_pd_adapter_info *info)
@@ -581,9 +1067,10 @@ static void mtk_pd_adapter_remove_helper(struct mtk_pd_adapter_info *info)
 	for (i = 0; i < info->nr_port; i++) {
 		if (!info->tcpc[i])
 			return;
-		ret = unregister_tcp_dev_notifier(info->tcpc[i],
-						  &info->pd_nb[i].nb,
-						  TCP_NOTIFY_TYPE_ALL);
+		if (info->pd_nb)
+			ret = unregister_tcp_dev_notifier(info->tcpc[i],
+							  &info->pd_nb[i].nb,
+							  TCP_NOTIFY_TYPE_ALL);
 		if (ret < 0)
 			return;
 	}
@@ -612,9 +1099,9 @@ static int mtk_pd_adapter_probe(struct platform_device *pdev)
 	info->active_idx = 0;
 	mutex_init(&info->idx_lock);
 
-	ret = of_property_read_u32(np, "nr_port", &info->nr_port);
+	ret = of_property_read_u32(np, "nr-port", &info->nr_port);
 	if (ret < 0) {
-		dev_notice(info->dev, "%s read nr_port property fail(%d)\n",
+		dev_notice(info->dev, "%s read nr-port property fail(%d)\n",
 				      __func__, ret);
 		info->nr_port = 1;
 	}
@@ -655,11 +1142,12 @@ static int mtk_pd_adapter_probe(struct platform_device *pdev)
 	}
 
 	info->force_cv = of_property_read_bool(np, "force_cv");
+	dev_info(info->dev, "%s enable force cv = %d\n", __func__, info->force_cv);
 
-	ret = of_property_read_string(np, "adapter_name", &adapter_name);
+	ret = of_property_read_string(np, "adapter-name", &adapter_name);
 	if (ret < 0) {
 		dev_notice(info->dev,
-			   "%s read adapter_name property fail(%d)\n",
+			   "%s read adapter-name property fail(%d)\n",
 			   __func__, ret);
 		adapter_name = "pd_adapter";
 	}
@@ -677,7 +1165,14 @@ static int mtk_pd_adapter_probe(struct platform_device *pdev)
 
 	return 0;
 out:
-	mtk_pd_adapter_remove_helper(info);
+	if (!info->tcpc) {
+		ret = -ENODEV;
+		mutex_destroy(&info->idx_lock);
+		return ret;
+	}
+
+	if (info)
+		mtk_pd_adapter_remove_helper(info);
 
 	return ret;
 }
@@ -686,7 +1181,8 @@ static int mtk_pd_adapter_remove(struct platform_device *pdev)
 {
 	struct mtk_pd_adapter_info *info = platform_get_drvdata(pdev);
 
-	mtk_pd_adapter_remove_helper(info);
+	if (info)
+		mtk_pd_adapter_remove_helper(info);
 	return 0;
 }
 
@@ -704,7 +1200,21 @@ static struct platform_driver mtk_pd_adapter_driver = {
 		   .of_match_table = mtk_pd_adapter_of_match,
 	},
 };
+#if IS_BUILTIN(CONFIG_MTK_CHARGER)
+static int __init mtk_pd_adapter_init(void)
+{
+	return platform_driver_register(&mtk_pd_adapter_driver);
+}
+device_initcall_sync(mtk_pd_adapter_init);
+
+static void __exit mtk_pd_adapter_exit(void)
+{
+	platform_driver_unregister(&mtk_pd_adapter_driver);
+}
+module_exit(mtk_pd_adapter_exit);
+#else
 module_platform_driver(mtk_pd_adapter_driver);
+#endif
 
 MODULE_AUTHOR("wy.chuang <wy.chuang@mediatek.com>");
 MODULE_DESCRIPTION("MTK PD Adapter Driver");

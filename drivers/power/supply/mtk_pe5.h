@@ -133,6 +133,8 @@ struct pe50_algo_data {
 	bool is_dvchg_en[PE50_DVCHG_MAX];
 	bool ignore_ibusucpf;
 	bool force_ta_cv;
+	int ffc_state; /* ffc state */
+	int state_jeita;
 	bool tried_dual_dvchg;
 	bool suspect_ta_cc;
 	struct pe50_ta_auth_data ta_auth_data;
@@ -140,6 +142,7 @@ struct pe50_algo_data {
 	u32 ita_setting;
 	u32 vta_measure;
 	u32 ita_measure;
+	int ibat_measure;
 	u32 ita_gap_per_vstep;
 	u32 ita_gap_window_idx;
 	u32 ita_gaps[PE50_ITA_GAP_WINDOW_SIZE];
@@ -157,6 +160,7 @@ struct pe50_algo_data {
 	u32 r_bat;
 	u32 r_total;
 	u32 ita_lmt;
+	u32	ita;
 	u32 ita_pwr_lmt;
 	u32 cv_lower_bound;
 	u32 err_retry_cnt;
@@ -175,6 +179,7 @@ struct pe50_algo_data {
 	enum pe50_thermal_level tdvchg_level;
 	enum pe50_thermal_level tswchg_level;
 	int input_current_limit;
+	int charging_current_limit;
 	int cv_limit;
 	u32 start_soc_max;		/* algo start soc upper bound */
 };
@@ -307,7 +312,7 @@ extern int pe50_hal_reset_vbusovp_alarm(struct chg_alg_device *alg,
 extern int pe50_hal_get_adc(struct chg_alg_device *alg, enum chg_idx chgidx,
 			    enum pe50_adc_channel chan, int *val);
 extern int pe50_hal_get_soc(struct chg_alg_device *alg, u32 *soc);
-extern int pe50_hal_is_pd_adapter_ready(struct chg_alg_device *alg);
+extern int pe50_hal_is_adapter_ready(struct chg_alg_device *alg);
 extern int pe50_hal_set_ichg(struct chg_alg_device *alg, enum chg_idx chgidx,
 			     u32 mA);
 extern int pe50_hal_set_aicr(struct chg_alg_device *alg, enum chg_idx chgidx,
@@ -322,4 +327,5 @@ extern int pe50_hal_get_adc_accuracy(struct chg_alg_device *alg,
 				     enum chg_idx chgidx,
 				     enum pe50_adc_channel chan, int *val);
 extern int pe50_hal_init_chip(struct chg_alg_device *alg, enum chg_idx chgidx);
+extern int pe50_hal_enable_cp_adc(struct chg_alg_device *alg, enum chg_idx chgidx, bool en);
 #endif /* __MTK_PE5_H */

@@ -31,13 +31,9 @@
 #define SLAVE_MIVR_DIFF 100000
 
 #define VSYS_WATT 5000000
-#define IBUS_ERR 50
+#define IBUS_ERR 14
 
 #define DISABLE_VBAT_THRESHOLD -1
-
-//cc current
-#define cc_input_current_limit		1200000		//uA
-#define cc_charging_current_limit	1200000		//uA
 
 #define PD_ERROR_LEVEL	1
 #define PD_INFO_LEVEL	2
@@ -156,11 +152,11 @@ struct mtk_pd {
 	bool is_connect;
 	bool is_enabled;
 
-
+	int enable_inductor_protect;
 };
 
 extern int pd_hal_init_hardware(struct chg_alg_device *alg);
-extern int pd_hal_is_pd_adapter_ready(struct chg_alg_device *alg);
+extern int pd_hal_is_adapter_ready(struct chg_alg_device *alg);
 extern int pd_hal_get_adapter_cap(struct chg_alg_device *alg,
 	struct pd_power_cap *cap);
 extern int pd_hal_get_vbus(struct chg_alg_device *alg);

@@ -16,11 +16,16 @@
 #include "mtk_charger_algorithm_class.h"
 #include "mtk_pe5.h"
 
+#include "lc_xm_dfs_interf.h"
+
 static int log_level = PE50_INFO_LEVEL;
 module_param(log_level, int, 0644);
 
 static bool algo_waiver_test;
 module_param(algo_waiver_test, bool, 0644);
+
+static int voer_ita_step = 3;
+module_param(voer_ita_step, int, 0644);
 
 int pe50_get_log_level(void)
 {
@@ -39,10 +44,10 @@ int pe50_get_log_level(void)
 #define PE50_DVCHG_VBUSALM_GAP	100	/* mV */
 #define PE50_DVCHG_STARTUP_CONVERT_RATIO	210	/* % */
 #define PE50_DVCHG_CHARGING_CONVERT_RATIO	202	/* % */
-#define PE50_VBUSOVP_RATIO	110
-#define PE50_IBUSOCP_RATIO	110
-#define PE50_VBATOVP_RATIO	110
-#define PE50_IBATOCP_RATIO	110
+#define PE50_VBUSOVP_RATIO	120
+#define PE50_IBUSOCP_RATIO	120
+#define PE50_VBATOVP_RATIO	120
+#define PE50_IBATOCP_RATIO	120
 #define PE50_ITAOCP_RATIO	110
 #define PE50_IBUSUCPF_RECHECK		250	/* mA */
 #define PE50_VBUS_CALI_THRESHOLD	150	/* mV */
@@ -56,7 +61,10 @@ int pe50_get_log_level(void)
 #define PE50_VSYS_UPPER_BOUND_GAP        40      /* mV */
 #define PE50_START_SOC_MAX_GAP		4	/* % */
 #define PE50_WHILE_LOOP_ITERATION_MAX	50
-
+#define PE50_CV_DROP_COMPENSATION	30 /* mv */
+#define PE50_VBUSOVP_COMPENSATION	1000	/* mV */
+#define PE50_IBAT_MAX	6000 /* mA */
+#define PE50_ITA_GAP_TINY_STEP 25 /* mA */
 
 #define PE50_HWERR_NOTIFY \
 	(BIT(EVT_VBUSOVP) | BIT(EVT_IBUSOCP) | BIT(EVT_VBATOVP) | \
@@ -77,12 +85,12 @@ static const char *const pe50_algo_state_name[PE50_ALGO_STATE_MAX] = {
 /* If there's no property in dts, these values will be applied */
 static const struct pe50_algo_desc algo_desc_defval = {
 	.polling_interval = 500,
-	.vbat_cv = 4350,
-	.start_soc_min = 5,
-	.start_soc_max = 80,
+	.vbat_cv = 4530,
+	.start_soc_min = 0,
+	.start_soc_max = 89,
 	.stop_soc_max = 99,
 	.vbat_max_gap = 30,
-	.idvchg_term = 500,
+	.idvchg_term = 1100,
 	.idvchg_step = 50,
 	.ita_level = {3000, 2700, 2400, 2000},
 	.rcable_level = {250, 278, 313, 375},
@@ -94,32 +102,32 @@ static const struct pe50_algo_desc algo_desc_defval = {
 	.idvchg_ss_step2 = 50,
 	.idvchg_ss_step1_vbat = 4000,
 	.idvchg_ss_step2_vbat = 4200,
-	.ta_blanking = 285,
+	.ta_blanking = 500,
 	.swchg_aicr = 0,
 	.swchg_ichg = 0,
 	.swchg_aicr_ss_init = 400,
 	.swchg_aicr_ss_step = 200,
 	.swchg_off_vbat = 4250,
 	.force_ta_cv_vbat = 4250,
-	.chg_time_max = 5400,
+	.chg_time_max = 10800,
 	.tta_level_def = {0, 0, 0, 0, 25, 40, 50, 60, 70},
-	.tta_curlmt = {0, 0, 0, 0, 0, 300, 600, 900, -1},
+	.tta_curlmt = {0, 0, 0, 0, 0, 0, 600, 900, -1},
 	.tta_recovery_area = 3,
 	.tbat_level_def = {0, 0, 0, 5, 25, 40, 50, 55, 60},
-	.tbat_curlmt = {-1, -1, -1, 300, 0, 300, 600, 900, -1},
+	.tbat_curlmt = {-1, -1, -1, 0, 0, 300, 600, 900, -1},
 	.tbat_recovery_area = 3,
-	.tdvchg_level_def = {0, 0, 0, 5, 25, 55, 60, 65, 70},
-	.tdvchg_curlmt = {-1, -1, -1, 300, 0, 300, 600, 900, -1},
+	.tdvchg_level_def = {0, 0, 0, 5, 25, 55, 60, 65, 100},
+	.tdvchg_curlmt = {-1, -1, -1, 300, 0, 0, 600, 900, -1},
 	.tdvchg_recovery_area = 3,
 	.tswchg_level_def = {0, 0, 0, 5, 25, 55, 60, 65, 70},
-	.tswchg_curlmt = {-1, -1, -1, 200, 0, 200, 300, 400, -1},
+	.tswchg_curlmt = {-1, -1, -1, 200, 0, 0, 300, 400, -1},
 	.tswchg_recovery_area = 3,
 	.ifod_threshold = 200,
 	.rsw_min = 20,
 	.ircmp_rbat = 40,
 	.ircmp_vclamp = 0,
 	.vta_cap_min = 6800,
-	.vta_cap_max = 11000,
+	.vta_cap_max = 10000,
 	.ita_cap_min = 1000,
 	.allow_not_check_ta_status = true,
 };
@@ -503,7 +511,7 @@ static inline int pe50_set_ta_cap_cc_by_cali_vta(struct pe50_algo_info *info,
 
 static inline void pe50_update_ita_gap(struct pe50_algo_info *info, u32 ita_gap)
 {
-	int i;
+	unsigned int i;
 	u32 val = 0, avg_cnt = PE50_ITA_GAP_WINDOW_SIZE;
 	struct pe50_algo_data *data = info->data;
 
@@ -538,6 +546,8 @@ static inline int pe50_set_ta_cap_cv(struct pe50_algo_info *info, u32 vta,
 		.reset_ta = true,
 		.hardreset_ta = false,
 	};
+
+        PE50_INFO("vta=%d, ita=%d\n", vta, ita);
 
 	if (data->vta_setting == vta && data->ita_setting == ita)
 		return 0;
@@ -574,7 +584,7 @@ static inline int pe50_set_ta_cap_cv(struct pe50_algo_info *info, u32 vta,
 
 		/* Not to increase vta if it exceeds pwr_lmt */
 		data->ita_pwr_lmt = pe50_get_ita_pwr_lmt_by_vta(info, vta);
-		if (data->is_dvchg_en[PE50_DVCHG_MASTER] &&
+		/*if (data->is_dvchg_en[PE50_DVCHG_MASTER] &&
 		    vta > data->vta_setting) {
 			vstep_cnt = precise_div(vta_gap, auth_data->vta_step);
 			if (ita_meas_pre + ita_gap_per_vstep * vstep_cnt >
@@ -585,6 +595,7 @@ static inline int pe50_set_ta_cap_cv(struct pe50_algo_info *info, u32 vta,
 				return 0;
 			}
 		}
+		*/
 		if (ita > data->ita_pwr_lmt) {
 			PE50_INFO("ita(%d) > pwr_lmt(%d)\n",
 				  ita, data->ita_pwr_lmt);
@@ -630,7 +641,7 @@ static inline int pe50_set_ta_cap_cv(struct pe50_algo_info *info, u32 vta,
 		vstep_cnt = precise_div(ita_meas_post -
 					pe50_get_ita_tracking_max(ita),
 					2 * ita_gap_per_vstep);
-		vta -= auth_data->vta_step * (vstep_cnt + 1);
+		vta -= auth_data->vta_step * (vstep_cnt + voer_ita_step);
 		PE50_INFO("ita_meas %dmA over setting %dmA, keep tracking...\n",
 			  ita_meas_post, ita);
 	}
@@ -714,25 +725,23 @@ out:
 static inline int pe50_get_ita_lmt(struct pe50_algo_info *info)
 {
 	struct pe50_algo_data *data = info->data;
-	struct pe50_algo_desc *desc = info->desc;
-	const int ita_lmt = data->ita_lmt;
-	int ita = data->ita_lmt;
+	int ret;
+	int ibat = 0;
 
 	mutex_lock(&data->ext_lock);
-	if (data->input_current_limit >= 0)
-		ita = min(ita, data->input_current_limit);
-	if (data->ita_pwr_lmt > 0)
-		ita = min(ita, (int)data->ita_pwr_lmt);
-	ita = min(ita, ita_lmt - desc->tta_curlmt[data->tta_level]);
-	ita = min(ita, ita_lmt - desc->tbat_curlmt[data->tbat_level]);
-	ita = min(ita, ita_lmt - desc->tdvchg_curlmt[data->tdvchg_level]);
-	PE50_INFO("ita(org,tta,tbat,tdvchg,prlmt,throt)=%d(%d,%d,%d,%d,%d,%d)\n",
-		 ita, ita_lmt, desc->tta_curlmt[data->tta_level],
-		 desc->tbat_curlmt[data->tbat_level],
-		 desc->tdvchg_curlmt[data->tdvchg_level], data->ita_pwr_lmt,
-		 data->input_current_limit);
+	ret = pe50_get_adc(info, PE50_ADCCHAN_IBAT, &ibat);
+	if (ret < 0)
+		PE50_INFO("get ibat fail(%d)\n", ret);
+	else
+		data->ibat_measure = ibat;
+
+	data->ita = data->charging_current_limit / 2;
+
+	PE50_INFO("ita(org, pwr_lmt, ibat_lmt, ibat)=%d(%d,%d,%d,%d)\n",
+			data->ita, data->ita_lmt, data->ita_pwr_lmt, data->charging_current_limit, ibat);
+
 	mutex_unlock(&data->ext_lock);
-	return ita < 0 ? 0 : ita;
+	return data->ita;
 }
 
 static inline int pe50_get_idvchg_lmt(struct pe50_algo_info *info)
@@ -765,7 +774,7 @@ static u32 pe50_get_dvchg_vbusovp(struct pe50_algo_info *info, u32 ita)
 	u32 vout = data->vbat_cv +
 		   div1000(pe50_cal_ibat(info, ita) * data->r_sw);
 	return min(percent(pe50_vout2vbus(info, vout), PE50_VBUSOVP_RATIO),
-		   (u32)auth_data->vcap_max);
+		   (u32)(auth_data->vcap_max + PE50_VBUSOVP_COMPENSATION));
 }
 
 /* Calculate IBUSOC S/W level */
@@ -814,7 +823,7 @@ static int pe50_set_dvchg_protection(struct pe50_algo_info *info)
 	struct pe50_algo_data *data = info->data;
 	struct pe50_algo_desc *desc = info->desc;
 	struct pe50_ta_auth_data *auth_data = &data->ta_auth_data;
-	u32 ita_lmt, vbusovp, vbusovp_alarm, ibusocp, vbatovp, ibatocp;
+	u32 ita_lmt, vbusovp, vbusovp_alarm, ibusocp, vbatovp, ibatocp, idvchg_lmt;
 
 	/* VBATOVP ALARM */
 	ret = pe50_hal_set_vbatovp_alarm(info->alg, DVCHG1,
@@ -850,7 +859,8 @@ static int pe50_set_dvchg_protection(struct pe50_algo_info *info)
 	}
 
 	/* IBUSOCP */
-	ibusocp = pe50_get_dvchg_ibusocp(info, ita_lmt);
+        idvchg_lmt = min(data->idvchg_cc, (u32)auth_data->ita_max);
+	ibusocp = percent(idvchg_lmt, PE50_IBUSOCP_RATIO);
 	ret = pe50_hal_set_ibusocp(info->alg, DVCHG1, ibusocp);
 	if (ret < 0) {
 		PE50_ERR("set ibusocp fail(%d)\n", ret);
@@ -954,7 +964,7 @@ static int pe50_set_dvchg_charging(struct pe50_algo_info *info, bool en)
  */
 static int pe50_enable_swchg_charging(struct pe50_algo_info *info, bool en)
 {
-	int ret;
+	int ret = 0;
 	struct pe50_algo_data *data = info->data;
 
 	PE50_INFO("en = %d\n", en);
@@ -1086,6 +1096,7 @@ static int pe50_send_notification(struct pe50_algo_info *info,
 /* Stop PE5.0 charging and reset parameter */
 static int pe50_stop(struct pe50_algo_info *info, struct pe50_stop_info *sinfo)
 {
+	int ret = 0;
 	struct pe50_algo_data *data = info->data;
 	struct chg_alg_notify notify = {
 		.evt = EVT_ALGO_STOP,
@@ -1108,8 +1119,12 @@ static int pe50_stop(struct pe50_algo_info *info, struct pe50_stop_info *sinfo)
 	atomic_set(&data->stop_algo, 0);
 	alarm_cancel(&data->timer);
 
-	pe50_enable_dvchg_charging(info, PE50_DVCHG_SLAVE, false);
-	pe50_set_dvchg_charging(info, false);
+	ret = pe50_enable_dvchg_charging(info, PE50_DVCHG_SLAVE, false);
+	ret = pe50_set_dvchg_charging(info, false);
+	if (ret < 0) {
+		PE50_ERR("disable dvchg fail\n");
+		//return ret;
+	}
 	mutex_lock(&data->notify_lock);
 	do_reset = !(data->notify & PE50_RESET_NOTIFY);
 	mutex_unlock(&data->notify_lock);
@@ -1123,6 +1138,7 @@ static int pe50_stop(struct pe50_algo_info *info, struct pe50_stop_info *sinfo)
 	pe50_enable_swchg_charging(info, true);
 	pe50_hal_enable_sw_vbusovp(info->alg, true);
 	pe50_send_notification(info, EVT_ALGO_STOP, &notify);
+	//pe50_hal_enable_cp_adc(info->alg, DVCHG1,false);
 	return 0;
 }
 
@@ -1248,6 +1264,8 @@ static inline int pe50_start(struct pe50_algo_info *info)
 /* PE5.0 Algo State Machine                                              */
 /* =================================================================== */
 
+//swchg and dvchg can't calculate rcable
+#if 0
 static int pe50_calculate_rcable_by_swchg(struct pe50_algo_info *info)
 {
 	struct pe50_algo_data *data = info->data;
@@ -1267,7 +1285,11 @@ static int pe50_calculate_rcable_by_swchg(struct pe50_algo_info *info)
 		return ret;
 	}
 
-	pe50_hal_enable_charging(info->alg, CHG1, true);
+	ret = pe50_hal_enable_charging(info->alg, CHG1, true);
+	if (ret < 0) {
+		PE50_ERR("enable charging fail %d\n", ret);
+		return ret;
+	}
 
 	ret = pe50_set_ta_cap_cv(info, 8000, 1000);
 	if (ret < 0) {
@@ -1358,6 +1380,7 @@ static int pe50_calculate_rcable_by_swchg(struct pe50_algo_info *info)
 
 	return 0;
 }
+#endif
 
 static int pe50_adjust_vta_with_ta_cv(struct pe50_algo_info *info)
 {
@@ -1373,8 +1396,8 @@ static int pe50_adjust_vta_with_ta_cv(struct pe50_algo_info *info)
 			PE50_ERR("get vbuslowerr fail(%d)\n", ret);
 			return ret;
 		}
-		if (!err)
-			break;
+		if (!err || ((cnt == PE50_WHILE_LOOP_ITERATION_MAX -2) && data->vta_measure < 5100))
+		break;
 
 		ita_gap_per_vstep = data->ita_gap_per_vstep > 0 ?
 				    data->ita_gap_per_vstep :
@@ -1439,16 +1462,17 @@ static int pe50_algo_init_with_ta_cc(struct pe50_algo_info *info)
 	vbat_avg = precise_div(vbat_avg, avg_times);
 	data->zcv = vbat_avg;
 
-	ret = pe50_calculate_rcable_by_swchg(info);
+	//swchg and dvchg can't calculate rcable
+	/*ret = pe50_calculate_rcable_by_swchg(info);
 	if (ret < 0) {
 		PE50_ERR("calculate rcable by swchg fail(%d)\n", ret);
 		goto err;
-	}
+	}*/
 	if (data->r_cable_by_swchg > rcable_retry_level) {
 		PE50_INFO("rcable(%d) is worse than normal(%d)\n",
 			  data->r_cable_by_swchg, rcable_retry_level);
-		if (data->err_retry_cnt < PE50_INIT_RETRY_MAX)
-			goto err;
+		/*if (data->err_retry_cnt < PE50_INIT_RETRY_MAX)
+			goto err;*/
 	}
 
 	/* Initial setting, no need to check ita_lmt */
@@ -1562,6 +1586,14 @@ static int pe50_algo_init_with_ta_cv(struct pe50_algo_info *info)
 
 	PE50_DBG("++\n");
 
+	/*
+	ret = pe50_hal_enable_cp_adc(info->alg, DVCHG1, true);
+	if (ret < 0) {
+		PE50_ERR("enable cp adc fail(%d)\n", ret);
+		goto err;
+	}
+	*/
+
 	/* Change charging policy first */
 	ret = pe50_enable_ta_charging(info, true, PE50_VTA_INIT, PE50_ITA_INIT);
 	if (ret < 0) {
@@ -1589,16 +1621,17 @@ static int pe50_algo_init_with_ta_cv(struct pe50_algo_info *info)
 	data->zcv = vbat_avg;
 	PE50_INFO("avg(vbat):(%d)\n", vbat_avg);
 
-	ret = pe50_calculate_rcable_by_swchg(info);
+	//swchg and dvchg can't calculate rcable
+	/*ret = pe50_calculate_rcable_by_swchg(info);
 	if (ret < 0) {
 		PE50_ERR("calculate rcable by swchg fail(%d)\n", ret);
 		goto err;
-	}
+	}*/
 	if (data->r_cable_by_swchg > rcable_retry_level) {
 		PE50_INFO("rcable(%d) is worse than normal(%d)\n",
 			  data->r_cable_by_swchg, rcable_retry_level);
-		if (data->err_retry_cnt < PE50_INIT_RETRY_MAX)
-			goto err;
+		//if (data->err_retry_cnt < PE50_INIT_RETRY_MAX)
+		//	goto err;
 	}
 
 	ret = pe50_get_adc(info, PE50_ADCCHAN_VBUS, &vbus);
@@ -1903,6 +1936,7 @@ out:
 	data->ita_lmt = min(ita_lmt_by_r, (u32)auth_data->ita_max);
 	data->ita_pwr_lmt = pe50_get_ita_pwr_lmt_by_vta(info,
 							data->vta_setting);
+	data->ita = data->ita_lmt;
 	return 0;
 }
 
@@ -2046,8 +2080,8 @@ static int pe50_algo_measure_r_with_ta_cv(struct pe50_algo_info *info)
 	if (data->r_cable > rcable_retry_level) {
 		PE50_INFO("rcable(%d) is worse than normal(%d)\n",
 			  data->r_cable, rcable_retry_level);
-		if (data->err_retry_cnt < PE50_MEASURE_R_RETRY_MAX)
-			goto err;
+		/*if (data->err_retry_cnt < PE50_MEASURE_R_RETRY_MAX)
+			goto err;*/
 	}
 	PE50_ERR("avg_r(sw,bat,cable):(%d,%d,%d), r_total:%d\n",
 		 data->r_sw, data->r_bat, data->r_cable, data->r_total);
@@ -2602,7 +2636,8 @@ err:
 
 static int pe50_algo_cc_cv_with_ta_cv(struct pe50_algo_info *info)
 {
-	int ret, vbat, vsys = 0;
+	int ret, vbat, step_cnt = 0;
+	int ita_gap_tiny_step = 0;
 	struct pe50_algo_data *data = info->data;
 	struct pe50_ta_auth_data *auth_data = &data->ta_auth_data;
 	u32 idvchg_lmt, vta = data->vta_setting, ita = data->ita_setting;
@@ -2649,30 +2684,37 @@ static int pe50_algo_cc_cv_with_ta_cv(struct pe50_algo_info *info)
 		goto out;
 	}
 
-	ret = pe50_get_adc(info, PE50_ADCCHAN_VSYS, &vsys);
-	if (ret < 0) {
-		PE50_ERR("get vsys fail(%d)\n", ret);
-		goto out;
-	}
+	step_cnt = abs(data->ita_measure - idvchg_lmt) / 400 + 1;
+	ita_gap_tiny_step = (int)idvchg_lmt - data->ibat_measure / 2;
+        PE50_INFO("vbat_ov:%d, ita(meas:%d,lmt:%d), vbat%d, cv_low:%d",
+                data->is_vbat_over_cv, data->ita_measure, idvchg_lmt, vbat, data->cv_lower_bound);
 
 	if (vbat >= data->vbat_cv) {
 		PE50_INFO("--vbat >= vbat_cv, %d > %d\n", vbat, data->vbat_cv);
 		vta -= auth_data->vta_step;
 		ita -= ita_gap_per_vstep;
 		data->is_vbat_over_cv = true;
-	} else if (data->ita_measure > idvchg_lmt  || vsys >= PE50_VSYS_UPPER_BOUND ||
-		   idvchg_lmt < ita_gap_per_vstep) {
-		vta -= auth_data->vta_step;
-		ita -= ita_gap_per_vstep;
-		PE50_INFO("--vta, ita(meas,lmt)=(%d,%d)\n", data->ita_measure,
-			  idvchg_lmt);
+	} else if (data->ita_measure > idvchg_lmt || idvchg_lmt < ita_gap_per_vstep) {
+		if (ita_gap_tiny_step >= 0 && ita_gap_tiny_step <= PE50_ITA_GAP_TINY_STEP) {
+			vta -= 0;
+			ita -= 0;
+		} else if (ita_gap_tiny_step > PE50_ITA_GAP_TINY_STEP) {
+			vta += auth_data->vta_step * step_cnt;
+			vta = min(vta, (u32)auth_data->vcap_max);
+			ita += ita_gap_tiny_step - PE50_ITA_GAP_TINY_STEP;
+			ita = min(ita, idvchg_lmt);
+		} else {
+			vta -= auth_data->vta_step * step_cnt;
+			ita -= ita_gap_per_vstep * step_cnt;
+		}
+		PE50_INFO("--vta, ita(meas,lmt)=(%d,%d), ibat=%d\n", data->ita_measure,
+			  idvchg_lmt, data->ibat_measure);
 	} else if (!data->is_vbat_over_cv && vbat <= data->cv_lower_bound &&
-		   data->ita_measure <= (idvchg_lmt - ita_gap_per_vstep) &&
-		   vta < auth_data->vcap_max && !data->suspect_ta_cc &&
-		   vsys < (PE50_VSYS_UPPER_BOUND - PE50_VSYS_UPPER_BOUND_GAP)) {
-		vta += auth_data->vta_step;
+		   data->ita_measure < idvchg_lmt &&
+		   vta <= auth_data->vcap_max && !data->suspect_ta_cc) {
+		vta += auth_data->vta_step * step_cnt;
 		vta = min(vta, (u32)auth_data->vcap_max);
-		ita += ita_gap_per_vstep;
+		ita += ita_gap_per_vstep * step_cnt;
 		ita = min(ita, idvchg_lmt);
 		if (ita == data->ita_setting)
 			suspect_ta_cc = true;
@@ -2744,7 +2786,7 @@ static bool pe50_check_eoc(struct pe50_algo_info *info,
 	struct pe50_algo_desc *desc = info->desc;
 	int ret = 0, vbat = 0, ibat = 0;
 	u32 soc = 0, ita_lmt = 0;
-	bool algo_running = !(data->state == PE50_ALGO_STOP);
+	//bool algo_running = !(data->state == PE50_ALGO_STOP);
 
 	ret = pe50_hal_get_soc(info->alg, &soc);
 	if (ret < 0)
@@ -2759,9 +2801,10 @@ static bool pe50_check_eoc(struct pe50_algo_info *info,
 	if (soc >= desc->stop_soc_max &&
 	    vbat > (data->vbat_cv - desc->vbat_max_gap) &&
 	    ibat < (data->idvchg_term * 2)) {
-		if (algo_running)
+		PE50_INFO("enter eoc, exit pe5!\n");
+		/*if (algo_running)
 			data->start_soc_max = desc->start_soc_max -
-					      PE50_START_SOC_MAX_GAP;
+					      PE50_START_SOC_MAX_GAP;*/
 		return false;
 	}
 
@@ -2784,7 +2827,7 @@ static bool pe50_check_eoc(struct pe50_algo_info *info,
  *
  * return true if TA is normal and false if it is abnormal
  */
-static bool pe50_check_ta_status(struct pe50_algo_info *info,
+__maybe_unused static bool pe50_check_ta_status(struct pe50_algo_info *info,
 				 struct pe50_stop_info *sinfo)
 {
 	int ret;
@@ -2837,9 +2880,26 @@ static bool pe50_check_dvchg_ibusocp(struct pe50_algo_info *info,
 		if (ibus > acc)
 			ibus -= acc;
 		if (ibus > ibusocp) {
-			PE50_ERR("(%s)ibus(%dmA) > ibusocp(%dmA)\n",
-				 pe50_dvchg_role_name[i], ibus, ibusocp);
-			return false;
+			if(ibus >  percent(data->ita_setting, PE50_IBUSOCP_RATIO)) {
+				PE50_INFO("(%s)ibus(%dmA) > ibusocp(%dmA)\n",pe50_dvchg_role_name[i], ibus, ibusocp);
+				ibusocp =  pe50_get_dvchg_ibusocp(info, data->ita_measure);
+				PE50_INFO("not std adapter adajust:ibusocp(%dmA)\n", ibusocp);
+				if (ibus > (int)ibusocp) {
+					#if defined(XM_CHG_DFS_FEATURE)
+					xm_charger_dfs_notify(CHG_DFX_CP_IBUS_OCP, NULL);
+					#endif
+					PE50_ERR("(%s)ibus(%dmA) > ibusocp(%dmA)\n",
+						 pe50_dvchg_role_name[i], ibus, ibusocp);
+					return false;
+				}
+			} else {
+				#if defined(XM_CHG_DFS_FEATURE)
+				xm_charger_dfs_notify(CHG_DFX_CP_IBUS_OCP, NULL);
+				#endif
+				PE50_ERR("(%s)ibus(%dmA) > ibusocp(%dmA)\n",
+					 pe50_dvchg_role_name[i], ibus, ibusocp);
+				return false;
+			}
 		}
 	}
 	return true;
@@ -2944,8 +3004,24 @@ static bool pe50_check_ibatocp(struct pe50_algo_info *info,
 	}
 	PE50_INFO("ibat(%dmA), ibatocp(%dmA)\n", ibat, ibatocp);
 	if (ibat > ibatocp) {
-		PE50_ERR("ibat(%dmA) > ibatocp(%dmA)\n", ibat, ibatocp);
-		return false;
+		if (data->ita_measure >  percent(data->ita_setting, PE50_IBUSOCP_RATIO)) {
+			PE50_INFO("ibat(%dmA) > ibatocp(%dmA)\n", ibat, ibatocp);
+			ibatocp = pe50_get_ibatocp(info, data->ita_measure);
+			PE50_INFO("not std adapter adajust:ibatocp(%dmA)\n", ibatocp);
+			if (ibat > (int)ibatocp) {
+				#if defined(XM_CHG_DFS_FEATURE)
+				xm_charger_dfs_notify(CHG_DFX_CP_IBAT_OCP, NULL);
+				#endif
+				PE50_ERR("ibat(%dmA) > ibatocp(%dmA)\n", ibat, ibatocp);
+				return false;
+			}
+		} else {
+			#if defined(XM_CHG_DFS_FEATURE)
+			xm_charger_dfs_notify(CHG_DFX_CP_IBAT_OCP, NULL);
+			#endif
+			PE50_ERR("ibat(%dmA) > ibatocp(%dmA)\n", ibat, ibatocp);
+			return false;
+		}
 	}
 	return true;
 }
@@ -3081,7 +3157,7 @@ static bool pe50_check_tbat_level(struct pe50_algo_info *info,
  * return false if TA's temperature is over maximum
  * otherwise return true
  */
-static bool pe50_check_tta_level(struct pe50_algo_info *info,
+__maybe_unused static bool pe50_check_tta_level(struct pe50_algo_info *info,
 				 struct pe50_stop_info *sinfo)
 {
 	int ret;
@@ -3116,7 +3192,7 @@ static bool pe50_check_tta_level(struct pe50_algo_info *info,
  * return false if divider charger's temperature is over maximum
  * otherwise return true
  */
-static bool pe50_check_tdvchg_level(struct pe50_algo_info *info,
+__maybe_unused static bool pe50_check_tdvchg_level(struct pe50_algo_info *info,
 				    struct pe50_stop_info *sinfo)
 {
 	int ret, tdvchg;
@@ -3144,7 +3220,7 @@ static bool pe50_check_tdvchg_level(struct pe50_algo_info *info,
  * return false if switching charger's temperature is over maximum
  * otherwise return true
  */
-static bool pe50_check_tswchg_level(struct pe50_algo_info *info,
+__maybe_unused static bool pe50_check_tswchg_level(struct pe50_algo_info *info,
 				    struct pe50_stop_info *sinfo)
 {
 	int ret, tswchg;
@@ -3182,22 +3258,20 @@ struct pe50_safety_check_fn_desc {
 
 static struct pe50_safety_check_fn_desc fn_descs[] = {
 	{pe50_check_charging_time, true},
-	{pe50_check_ta_status, true},
+	//{pe50_check_ta_status, true},
 	{pe50_check_ta_ibusocp, true},
 	{pe50_check_dvchg_vbusovp, true},
 	{pe50_check_dvchg_ibusocp, true},
 	{pe50_check_vbatovp, true},
 	{pe50_check_ibatocp, true},
 	{pe50_check_tbat_level, false},
-	{pe50_check_tta_level, false},
-	{pe50_check_tdvchg_level, false},
-	{pe50_check_tswchg_level, true},
-	{pe50_check_eoc, false},
+	//{pe50_check_tta_level, false},
+	{pe50_check_eoc, true},
 };
 
 static bool pe50_algo_safety_check(struct pe50_algo_info *info)
 {
-	int i;
+	unsigned int i;
 	struct pe50_algo_data *data = info->data;
 	bool algo_running = !(data->state == PE50_ALGO_STOP);
 	struct pe50_stop_info sinfo = {
@@ -3205,9 +3279,9 @@ static bool pe50_algo_safety_check(struct pe50_algo_info *info)
 		.hardreset_ta = false,
 	};
 
-	PE50_DBG("++\n");
+	PE50_INFO("++\n");
 	for (i = 0; i < ARRAY_SIZE(fn_descs); i++) {
-		if (!algo_running && fn_descs[i].check_during_running)
+		if ((!algo_running) && fn_descs[i].check_during_running)
 			continue;
 		if (!fn_descs[i].fn(info, &sinfo))
 			goto err;
@@ -3271,6 +3345,7 @@ static void pe50_algo_data_partial_reset(struct pe50_algo_info *info)
 	data->tswchg_level = PE50_THERMAL_NORMAL;
 	mutex_lock(&data->ext_lock);
 	data->input_current_limit = -1;
+	data->charging_current_limit = -1;
 	data->cv_limit = -1;
 	mutex_unlock(&data->ext_lock);
 	data->start_soc_max = desc->start_soc_max;
@@ -3438,7 +3513,7 @@ static int
 static int pe50_handle_notify_evt(struct pe50_algo_info *info,
 				  int (**hdlrs)(struct pe50_algo_info *))
 {
-	int i;
+	unsigned int i;
 	struct pe50_algo_data *data = info->data;
 
 	mutex_lock(&data->notify_lock);
@@ -3457,10 +3532,11 @@ static int pe50_handle_notify_evt(struct pe50_algo_info *info,
 
 static int pe50_dump_charging_info(struct pe50_algo_info *info)
 {
-	int ret, i;
-	int vbus, ibus[PE50_DVCHG_MAX] = {0}, ibus_swchg = 0, vbat, ibat, vout[PE50_DVCHG_MAX] = {0};
-	int ibus_total, vsys, tbat;
-	u32 soc;
+	int ret = 0, i = 0;
+	int vbus = 0, ibus[PE50_DVCHG_MAX] = {0}, ibus_swchg = 0, vbat = 0,
+	    ibat = 0, vout[PE50_DVCHG_MAX] = {0};
+	int ibus_total = 0, vsys = 0, tbat = 0;
+	u32 soc = 0;
 	struct pe50_algo_data *data = info->data;
 
 	/* vbus */
@@ -3491,6 +3567,10 @@ static int pe50_dump_charging_info(struct pe50_algo_info *info)
 	ret = pe50_get_adc(info, PE50_ADCCHAN_VBAT, &vbat);
 	if (ret < 0)
 		PE50_ERR("get vbat fail\n");
+#if defined(XM_CHG_DFS_FEATURE)
+	if (vbat == 0)
+		xm_charger_dfs_notify(CHG_DFX_CP_I2C_ERR, NULL);
+#endif
 	/* ibat */
 	ret = pe50_get_adc(info, PE50_ADCCHAN_IBAT, &ibat);
 	if (ret < 0)
@@ -3513,10 +3593,11 @@ static int pe50_dump_charging_info(struct pe50_algo_info *info)
 		}
 	}
 
-	ret = pe50_get_adc(info, PE50_ADCCHAN_VSYS, &vsys);
+	//No need checking Vsys
+	/*ret = pe50_get_adc(info, PE50_ADCCHAN_VSYS, &vsys);
 	if (ret < 0) {
 		PE50_ERR("get vsys from swchg fail\n");
-	}
+	}*/
 
 	ret = pe50_get_adc(info, PE50_ADCCHAN_TBAT, &tbat);
 
@@ -3639,7 +3720,7 @@ static int pe50_init_algo(struct chg_alg_device *alg)
 	}
 	if (pe50_hal_init_hardware(info->alg, desc->support_ta,
 				   desc->support_ta_cnt)) {
-		PE50_ERR("init hw fail\n", __func__);
+		PE50_ERR("%s: init hw fail\n", __func__);
 		goto out;
 	}
 	data->inited = true;
@@ -3671,8 +3752,8 @@ out_unlock:
 
 static int pe50_is_algo_ready(struct chg_alg_device *alg)
 {
-	int ret;
-	u32 soc;
+	int ret = 0;
+	int soc = 0;
 	struct pe50_algo_info *info = chg_alg_dev_get_drvdata(alg);
 	struct pe50_algo_data *data = info->data;
 	struct pe50_algo_desc *desc = info->desc;
@@ -3702,7 +3783,7 @@ static int pe50_is_algo_ready(struct chg_alg_device *alg)
 
 	ret = pe50_hal_get_soc(info->alg, &soc);
 	if (ret < 0) {
-		PE50_ERR("get SOC fail(%d)\n", ret);
+		PE50_ERR("get SOC fail(%d),use fake_soc debug\n", ret);
 		ret = ALG_INIT_FAIL;
 		goto out;
 	}
@@ -3721,13 +3802,18 @@ static int pe50_is_algo_ready(struct chg_alg_device *alg)
 		}
 	}
 
+	if(!data->ffc_state) {
+		ret = ALG_NOT_READY;
+		goto out;
+	}
+
 	if (!pe50_algo_safety_check(info)) {
 		ret = ALG_NOT_READY;
 		goto out;
 	}
 
 	if (!pe50_is_ta_rdy(info)) {
-		ret = pe50_hal_is_pd_adapter_ready(alg);
+		ret = pe50_hal_is_adapter_ready(alg);
 		goto out;
 	}
 	ret = ALG_READY;
@@ -3741,6 +3827,7 @@ static int pe50_start_algo(struct chg_alg_device *alg)
 	int ret = 0;
 	struct pe50_algo_info *info = chg_alg_dev_get_drvdata(alg);
 	struct pe50_algo_data *data = info->data;
+	struct pe50_ta_auth_data *auth_data = &data->ta_auth_data;
 
 	if (pe50_is_algo_running(alg))
 		return ALG_RUNNING;
@@ -3749,6 +3836,13 @@ static int pe50_start_algo(struct chg_alg_device *alg)
 	if (!data->inited || !data->ta_ready) {
 		ret = ALG_INIT_FAIL;
 		goto out;
+	}
+
+	ret = pe50_enable_ta_charging(info, true, max(PE50_VTA_INIT, auth_data->vta_min), PE50_ITA_INIT);
+	if (ret < 0) {
+		PE50_ERR("Fail to set TA cap INIT\n");
+		ret = ALG_INIT_FAIL;
+                goto out;
 	}
 	pe50_hal_enable_sw_vbusovp(alg, false);
 	ret = pe50_start(info);
@@ -3850,12 +3944,15 @@ static int pe50_set_current_limit(struct chg_alg_device *alg,
 	struct pe50_algo_data *data = info->data;
 	int cv = micro_to_milli(setting->cv);
 	int ic = micro_to_milli(setting->input_current_limit_dvchg1);
+	int ibat_limit = micro_to_milli(setting->charging_current_limit1);
+	int fcc_cv = micro_to_milli(setting->fcc_cv);
 
 	mutex_lock(&data->ext_lock);
-	if (data->cv_limit != cv || data->input_current_limit != ic) {
-		data->cv_limit = cv;
+	if (data->cv_limit != cv || data->input_current_limit != ic || fcc_cv != cv || data->charging_current_limit != ibat_limit) {
+		data->cv_limit = min(fcc_cv - PE50_CV_DROP_COMPENSATION, cv); // quit dvchg,sw chg charging term at once,set ffc cv drop 30mv
 		data->input_current_limit = ic;
-		PE50_INFO("ic = %d, cv = %d\n", ic, cv);
+		data->charging_current_limit = ibat_limit;
+		PE50_INFO("ic = %d, cv = %d, ibat_limit = %d\n", ic, cv, ibat_limit);
 		pe50_wakeup_algo_thread(data);
 	}
 	mutex_unlock(&data->ext_lock);
@@ -3874,6 +3971,9 @@ static int pe50_get_prop(struct chg_alg_device *alg,
 	switch (s) {
 	case ALG_MAX_VBUS:
 		*value = auth_data->vcap_max;
+		break;
+	case ALG_FFC_STATE:
+		*value = data->ffc_state;
 		break;
 	default:
 		break;
@@ -3897,6 +3997,9 @@ static int pe50_set_prop(struct chg_alg_device *alg,
 	case ALG_REF_VBAT:
 		data->ref_vbat = value;
 		break;
+	case ALG_FFC_STATE:
+		data->ffc_state = value;
+		break;
 	default:
 		break;
 	}
@@ -3917,11 +4020,11 @@ static struct chg_alg_ops pe50_ops = {
 	.set_prop = pe50_set_prop,
 };
 
-#define PE50_DT_VALPROP_ARR(name, sz) \
-	{#name, offsetof(struct pe50_algo_desc, name), sz}
+#define PE50_DT_VALPROP_ARR(name, var_name, sz) \
+	{name, offsetof(struct pe50_algo_desc, var_name), sz}
 
-#define PE50_DT_VALPROP(name) \
-	PE50_DT_VALPROP_ARR(name, 1)
+#define PE50_DT_VALPROP(name, var_name) \
+	PE50_DT_VALPROP_ARR(name, var_name, 1)
 
 struct pe50_dtprop {
 	const char *name;
@@ -3934,11 +4037,14 @@ static inline void pe50_parse_dt_u32(struct device_node *np, void *desc,
 				     int prop_cnt)
 {
 	int i;
+	int ret = 0;
 
 	for (i = 0; i < prop_cnt; i++) {
 		if (unlikely(!props[i].name))
 			continue;
-		of_property_read_u32(np, props[i].name, desc + props[i].offset);
+		ret = of_property_read_u32(np, props[i].name, desc + props[i].offset);
+		if (ret < 0)
+			return;
 	}
 }
 
@@ -3947,12 +4053,15 @@ static inline void pe50_parse_dt_u32_arr(struct device_node *np, void *desc,
 					 int prop_cnt)
 {
 	int i;
+	int ret = 0;
 
 	for (i = 0; i < prop_cnt; i++) {
 		if (unlikely(!props[i].name))
 			continue;
-		of_property_read_u32_array(np, props[i].name,
+		ret = of_property_read_u32_array(np, props[i].name,
 					   desc + props[i].offset, props[i].sz);
+		if (ret < 0)
+			return;
 	}
 }
 
@@ -3979,57 +4088,57 @@ static inline void pe50_parse_dt_s32_arr(struct device_node *np, void *desc,
 }
 
 static const struct pe50_dtprop pe50_dtprops_u32[] = {
-	PE50_DT_VALPROP(polling_interval),
-	PE50_DT_VALPROP(vbat_cv),
-	PE50_DT_VALPROP(start_soc_min),
-	PE50_DT_VALPROP(start_soc_max),
-	PE50_DT_VALPROP(stop_soc_max),
-	PE50_DT_VALPROP(vbat_max_gap),
-	PE50_DT_VALPROP(idvchg_term),
-	PE50_DT_VALPROP(idvchg_step),
-	PE50_DT_VALPROP(idvchg_ss_init),
-	PE50_DT_VALPROP(idvchg_ss_step),
-	PE50_DT_VALPROP(idvchg_ss_step1),
-	PE50_DT_VALPROP(idvchg_ss_step2),
-	PE50_DT_VALPROP(idvchg_ss_step1_vbat),
-	PE50_DT_VALPROP(idvchg_ss_step2_vbat),
-	PE50_DT_VALPROP(ta_blanking),
-	PE50_DT_VALPROP(swchg_aicr),
-	PE50_DT_VALPROP(swchg_ichg),
-	PE50_DT_VALPROP(swchg_aicr_ss_init),
-	PE50_DT_VALPROP(swchg_aicr_ss_step),
-	PE50_DT_VALPROP(swchg_off_vbat),
-	PE50_DT_VALPROP(force_ta_cv_vbat),
-	PE50_DT_VALPROP(chg_time_max),
-	PE50_DT_VALPROP(tta_recovery_area),
-	PE50_DT_VALPROP(tbat_recovery_area),
-	PE50_DT_VALPROP(tdvchg_recovery_area),
-	PE50_DT_VALPROP(tswchg_recovery_area),
-	PE50_DT_VALPROP(ifod_threshold),
-	PE50_DT_VALPROP(rsw_min),
-	PE50_DT_VALPROP(ircmp_rbat),
-	PE50_DT_VALPROP(ircmp_vclamp),
-	PE50_DT_VALPROP(vta_cap_min),
-	PE50_DT_VALPROP(vta_cap_max),
-	PE50_DT_VALPROP(ita_cap_min),
+	PE50_DT_VALPROP("polling-interval", polling_interval),
+	PE50_DT_VALPROP("vbat-cv", vbat_cv),
+	PE50_DT_VALPROP("start-soc-min", start_soc_min),
+	PE50_DT_VALPROP("start-soc-max", start_soc_max),
+	PE50_DT_VALPROP("stop-soc-max", stop_soc_max),
+	PE50_DT_VALPROP("vbat-max-gap", vbat_max_gap),
+	PE50_DT_VALPROP("idvchg-term", idvchg_term),
+	PE50_DT_VALPROP("idvchg-step", idvchg_step),
+	PE50_DT_VALPROP("idvchg-ss-init", idvchg_ss_init),
+	PE50_DT_VALPROP("idvchg-ss-step", idvchg_ss_step),
+	PE50_DT_VALPROP("idvchg-ss-step1", idvchg_ss_step1),
+	PE50_DT_VALPROP("idvchg-ss-step2", idvchg_ss_step2),
+	PE50_DT_VALPROP("idvchg-ss-step1-vbat", idvchg_ss_step1_vbat),
+	PE50_DT_VALPROP("idvchg-ss-step2-vbat", idvchg_ss_step2_vbat),
+	PE50_DT_VALPROP("ta-blanking", ta_blanking),
+	PE50_DT_VALPROP("swchg-aicr", swchg_aicr),
+	PE50_DT_VALPROP("swchg-ichg", swchg_ichg),
+	PE50_DT_VALPROP("swchg-aicr-ss-init", swchg_aicr_ss_init),
+	PE50_DT_VALPROP("swchg-aicr-ss-step", swchg_aicr_ss_step),
+	PE50_DT_VALPROP("swchg-off-vbat", swchg_off_vbat),
+	PE50_DT_VALPROP("force-ta-cv-vbat", force_ta_cv_vbat),
+	PE50_DT_VALPROP("chg-time-max", chg_time_max),
+	PE50_DT_VALPROP("tta-recovery-area", tta_recovery_area),
+	PE50_DT_VALPROP("tbat-recovery-area", tbat_recovery_area),
+	PE50_DT_VALPROP("tdvchg-recovery-area", tdvchg_recovery_area),
+	PE50_DT_VALPROP("tswchg-recovery-area", tswchg_recovery_area),
+	PE50_DT_VALPROP("ifod-threshold", ifod_threshold),
+	PE50_DT_VALPROP("rsw-min", rsw_min),
+	PE50_DT_VALPROP("ircmp-rbat", ircmp_rbat),
+	PE50_DT_VALPROP("ircmp-vclamp", ircmp_vclamp),
+	PE50_DT_VALPROP("vta-cap-min", vta_cap_min),
+	PE50_DT_VALPROP("vta-cap-max", vta_cap_max),
+	PE50_DT_VALPROP("ita-cap-min", ita_cap_min),
 };
 
 static const struct pe50_dtprop pe50_dtprops_u32_array[] = {
-	PE50_DT_VALPROP_ARR(ita_level, PE50_RCABLE_MAX),
-	PE50_DT_VALPROP_ARR(rcable_level, PE50_RCABLE_MAX),
-	PE50_DT_VALPROP_ARR(ita_level_dual, PE50_RCABLE_MAX),
-	PE50_DT_VALPROP_ARR(rcable_level_dual, PE50_RCABLE_MAX),
+	PE50_DT_VALPROP_ARR("ita-level", ita_level, PE50_RCABLE_MAX),
+	PE50_DT_VALPROP_ARR("rcable-level", rcable_level, PE50_RCABLE_MAX),
+	PE50_DT_VALPROP_ARR("ita-level-dual", ita_level_dual, PE50_RCABLE_MAX),
+	PE50_DT_VALPROP_ARR("rcable-level-dual", rcable_level_dual, PE50_RCABLE_MAX),
 };
 
 static const struct pe50_dtprop pe50_dtprops_s32_array[] = {
-	PE50_DT_VALPROP_ARR(tta_level_def, PE50_THERMAL_MAX),
-	PE50_DT_VALPROP_ARR(tta_curlmt, PE50_THERMAL_MAX),
-	PE50_DT_VALPROP_ARR(tbat_level_def, PE50_THERMAL_MAX),
-	PE50_DT_VALPROP_ARR(tbat_curlmt, PE50_THERMAL_MAX),
-	PE50_DT_VALPROP_ARR(tdvchg_level_def, PE50_THERMAL_MAX),
-	PE50_DT_VALPROP_ARR(tdvchg_curlmt, PE50_THERMAL_MAX),
-	PE50_DT_VALPROP_ARR(tswchg_level_def, PE50_THERMAL_MAX),
-	PE50_DT_VALPROP_ARR(tswchg_curlmt, PE50_THERMAL_MAX),
+	PE50_DT_VALPROP_ARR("tta-level-def", tta_level_def, PE50_THERMAL_MAX),
+	PE50_DT_VALPROP_ARR("tta-curlmt", tta_curlmt, PE50_THERMAL_MAX),
+	PE50_DT_VALPROP_ARR("tbat-level-def", tbat_level_def, PE50_THERMAL_MAX),
+	PE50_DT_VALPROP_ARR("tbat-curlmt", tbat_curlmt, PE50_THERMAL_MAX),
+	PE50_DT_VALPROP_ARR("tdvchg-level-def", tdvchg_level_def, PE50_THERMAL_MAX),
+	PE50_DT_VALPROP_ARR("tdvchg-curlmt", tdvchg_curlmt, PE50_THERMAL_MAX),
+	PE50_DT_VALPROP_ARR("tswchg-level-def", tswchg_level_def, PE50_THERMAL_MAX),
+	PE50_DT_VALPROP_ARR("tswchg-curlmt", tswchg_curlmt, PE50_THERMAL_MAX),
 };
 
 static int pe50_parse_dt(struct pe50_algo_info *info)
@@ -4039,6 +4148,7 @@ static int pe50_parse_dt(struct pe50_algo_info *info)
 	struct pe50_algo_data *data;
 	struct device_node *np = info->dev->of_node;
 	u32 val;
+	int nondash_flag = 0;
 
 	desc = devm_kzalloc(info->dev, sizeof(*desc), GFP_KERNEL);
 	if (!desc)
@@ -4047,17 +4157,26 @@ static int pe50_parse_dt(struct pe50_algo_info *info)
 	data = info->data;
 	memcpy(desc, &algo_desc_defval, sizeof(*desc));
 
-	ret = of_property_count_strings(np, "support_ta");
-	if (ret < 0)
-		return ret;
+	ret = of_property_count_strings(np, "support-ta");
+	if (ret < 0) {
+		nondash_flag = 1;
+		ret = of_property_count_strings(np, "support_ta");
+		if (ret < 0)
+			return ret;
+	}
+
 	desc->support_ta_cnt = ret;
 	desc->support_ta = devm_kzalloc(info->dev, ret * sizeof(char *),
 					GFP_KERNEL);
 	if (!desc->support_ta)
 		return -ENOMEM;
 	for (i = 0; i < desc->support_ta_cnt; i++) {
-		ret = of_property_read_string_index(np, "support_ta", i,
-						    &desc->support_ta[i]);
+		if (nondash_flag)
+			ret = of_property_read_string_index(np, "support_ta", i,
+							    &desc->support_ta[i]);
+		else
+			ret = of_property_read_string_index(np, "support-ta", i,
+							    &desc->support_ta[i]);
 		if (ret < 0)
 			return ret;
 		PE50_INFO("support ta(%s)\n", desc->support_ta[i]);
@@ -4077,6 +4196,8 @@ static int pe50_parse_dt(struct pe50_algo_info *info)
 	}
 
 	if (of_property_read_u32(np, "vbat_threshold", &val) >= 0)
+		data->vbat_threshold = val;
+	else if (of_property_read_u32(np, "vbat-threshold", &val) >= 0)
 		data->vbat_threshold = val;
 	else {
 		pr_notice("turn off vbat_threshold checking:%d\n",

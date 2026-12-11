@@ -3,7 +3,6 @@
  * Copyright (c) 2022 MediaTek Inc.
  */
 
-#include <dt-bindings/power/mtk-charger.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
 #include <linux/kthread.h>
@@ -13,11 +12,13 @@
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
 #include <tcpm.h>
-#include "mtk_battery.h"
+#include <linux/phy/phy.h>
 
+#include "mtk_battery.h"
 #include "mtk_charger.h"
+#include "mtk_chg_type_det.h"
 #if IS_ENABLED(CONFIG_MTK_CHARGER)
-#include <charger_class.h>
+#include "charger_class.h"
 #endif /* CONFIG_MTK_CHARGER */
 
 #define MTK_CTD_DRV_VERSION	"1.0.2_MTK"
@@ -52,6 +53,10 @@ struct mtk_ctd_info {
 	wait_queue_head_t attach_wq;
 	struct mutex attach_lock;
 	struct task_struct *attach_task;
+	struct workqueue_struct *workqueue;
+	struct delayed_work bc12_work;
+	struct notifier_block chg_nb;
+	u8 float_retry_cnt;
 };
 
 static int typec_attach_thread(void *data)
@@ -98,6 +103,64 @@ out:
 	return ret;
 }
 
+enum usbsw {
+	USBSW_CHG = 0,
+	USBSW_USB,
+};
+#define PHY_MODE_BC11_SET 1
+#define PHY_MODE_BC11_CLR 2
+
+static int set_usbsw(struct device *dev, enum usbsw usbsw)
+{
+	struct phy *phy;
+	int ret, mode = (usbsw == USBSW_CHG) ? PHY_MODE_BC11_SET : PHY_MODE_BC11_CLR;
+	dev_info(dev, "usbsw=%d\n", usbsw);
+	phy = phy_get(dev, "usb2-phy");
+	if (IS_ERR_OR_NULL(phy))
+	{
+		dev_err(dev, "failed to get usb2-phy\n");
+		return -ENODEV;
+	}
+	ret = phy_set_mode_ext(phy, PHY_MODE_USB_DEVICE, mode);
+	if (ret)
+		dev_err(dev, "failed to set phy ext mode\n");
+	phy_put(dev, phy);
+	return ret;
+}
+
+static __maybe_unused bool is_usb_rdy(struct device *dev)
+{
+	bool ready = true;
+	struct device_node *node;
+	node = of_parse_phandle(dev->of_node, "usb", 0);
+	if (node)
+	{
+		ready = !of_property_read_bool(node, "cdp-block");
+		dev_info(dev, "usb ready = %d\n", ready);
+	}
+	else
+		dev_info(dev, "usb node missing or invalid\n");
+	return ready;
+}
+
+static void bc12_work_func(struct work_struct *work)
+{
+	struct delayed_work *bc12_work = to_delayed_work(work);
+	struct mtk_ctd_info *mci = container_of(bc12_work, struct mtk_ctd_info, bc12_work);
+	struct charger_device *chg = mci->chg_dev[0];
+	int ret = 0;
+
+	ret = set_usbsw(mci->dev, USBSW_CHG);
+	if (ret) {
+		dev_info(mci->dev, "Failed to set usb switch \n");
+	}
+
+	ret = charger_dev_force_bc12(chg);
+	if (ret) {
+		dev_info(mci->dev, "Failed to set chg det, ret=%d\n", ret);
+	}
+}
+
 static void handle_typec_pd_attach(struct mtk_ctd_info *mci, int idx,
 				   int attach)
 {
@@ -106,6 +169,18 @@ static void handle_typec_pd_attach(struct mtk_ctd_info *mci, int idx,
 			   idx, mci->typec_attach[idx], attach);
 	if (mci->typec_attach[idx] == attach)
 		goto skip;
+
+	if (mci->chg_dev && mci->chg_dev[0] &&
+	    mci->chg_dev[0]->ops && mci->chg_dev[0]->ops->force_bc12) {
+		if (mci->typec_attach[idx] == ATTACH_TYPE_NONE) { //plug in
+			queue_delayed_work(mci->workqueue, &mci->bc12_work, msecs_to_jiffies(350));
+			mci->float_retry_cnt = 0;
+		} else if (attach == ATTACH_TYPE_NONE) { //plug out
+			set_usbsw(mci->dev, USBSW_CHG);
+			mci->float_retry_cnt = 0;
+		}
+	}
+
 	mci->typec_attach[idx] = attach;
 	set_bit(idx, &mci->chrdet);
 	wake_up_interruptible(&mci->attach_wq);
@@ -158,7 +233,8 @@ static void handle_audio_attach(struct mtk_ctd_info *mci, int idx,
 
 static int get_source_mode(struct tcp_notify *noti)
 {
-	if (noti->typec_state.new_state == TYPEC_ATTACHED_CUSTOM_SRC || noti->typec_state.new_state == TYPEC_ATTACHED_NORP_SRC)
+	if (noti->typec_state.new_state == TYPEC_ATTACHED_CUSTOM_SRC ||
+	    noti->typec_state.new_state == TYPEC_ATTACHED_NORP_SRC)
 		return PSY_TYPEC_SOURCE_DEFAULT;
 
 	switch (noti->typec_state.rp_level) {
@@ -215,25 +291,25 @@ static int pd_tcp_notifier_call(struct notifier_block *nb,
 			dev_info(mci->dev, "%s Charger plug out\n", __func__);
 			typec_mode = PSY_TYPEC_NONE;
 			handle_typec_pd_attach(mci, idx, ATTACH_TYPE_NONE);
-		}else if (old_state == TYPEC_ATTACHED_SRC &&
-				new_state == TYPEC_ATTACHED_SNK) {
+		} else if (old_state == TYPEC_ATTACHED_SRC &&
+			   new_state == TYPEC_ATTACHED_SNK) {
 			dev_info(mci->dev, "%s Source_to_Sink\n", __func__);
 			typec_mode = PSY_TYPEC_SINK;
-		}else if (old_state == TYPEC_ATTACHED_SNK &&
-				new_state == TYPEC_ATTACHED_SRC) {
+		} else if (old_state == TYPEC_ATTACHED_SNK &&
+			   new_state == TYPEC_ATTACHED_SRC) {
 			dev_info(mci->dev, "%s Sink_to_Source\n", __func__);
 			typec_mode = get_source_mode(noti);
-		}else if (old_state == TYPEC_UNATTACHED &&
-		    	new_state == TYPEC_ATTACHED_SRC) {
+		} else if (old_state == TYPEC_UNATTACHED &&
+			   new_state == TYPEC_ATTACHED_SRC) {
 			dev_info(mci->dev, "%s None_to_Sink\n", __func__);
 			typec_mode = PSY_TYPEC_SINK;
 		} else if (old_state == TYPEC_UNATTACHED &&
-		    	new_state == TYPEC_ATTACHED_AUDIO) {
+			   new_state == TYPEC_ATTACHED_AUDIO) {
 			dev_info(mci->dev, "%s None_to_AUDIO\n", __func__);
 			typec_mode = PSY_TYPEC_SINK_AUDIO_ADAPTER;
 		} else if ((old_state == TYPEC_ATTACHED_SRC ||
-				old_state == TYPEC_ATTACHED_AUDIO) &&
-		    	new_state == TYPEC_UNATTACHED) {
+			    old_state == TYPEC_ATTACHED_AUDIO) &&
+			   new_state == TYPEC_UNATTACHED) {
 			dev_info(mci->dev, "%s otg plug out\n", __func__);
 			typec_mode = PSY_TYPEC_NONE;
 		}
@@ -276,7 +352,73 @@ static void mtk_ctd_driver_remove_helper(struct mtk_ctd_info *mci)
 
 #define MCI_DEVM_KCALLOC(member)					\
 	(mci->member = devm_kcalloc(mci->dev, mci->nr_port,		\
-				    sizeof(*mci->member), GFP_KERNEL))	\
+				    sizeof(*mci->member), GFP_KERNEL))
+
+static int bc12_done_handler(struct mtk_ctd_info *mci)
+{
+	int ret = 0;
+	int i = 0;
+	enum lc_chg_type type;
+
+	ret = charger_dev_get_chg_type(mci->chg_dev[0], &type);
+
+	if (LC_CHG_TYPE_UNKNOWN != type && mci->typec_attach[0] >= ATTACH_TYPE_PD) {
+		set_usbsw(mci->dev, USBSW_USB);
+		dev_info(mci->dev, "%s attach=%d, skip bc12\n", __func__, mci->typec_attach[0]);
+	} else {
+		switch (type) {
+		case LC_CHG_TYPE_FLOAT:
+			if (mci->float_retry_cnt < 4 &&
+			    mci->typec_attach[0] != ATTACH_TYPE_NONE) {
+				mci->float_retry_cnt++;
+				queue_delayed_work(mci->workqueue, &mci->bc12_work, msecs_to_jiffies(3000));
+			} else {
+				xm_charger_dfs_notify(CHG_DFX_NONE_STANDARD_CHG, NULL);
+			}
+			break;
+		case LC_CHG_TYPE_SDP:
+		case LC_CHG_TYPE_CDP:
+			set_usbsw(mci->dev, USBSW_USB);
+			break;
+		case LC_CHG_TYPE_DCP:
+			charger_dev_set_hvdcp_9V(mci->chg_dev[0]);
+			for (i = 0; i < 10; i++) {
+				if (type == LC_CHG_TYPE_HVDCP ||
+				    mci->typec_attach[0] == ATTACH_TYPE_NONE) {
+					dev_info( mci->dev, "%s get hvdcp eixt, type=%d, attach=%d\n",
+						__func__, type, mci->typec_attach[0]);
+					break;
+				}
+				msleep(100);
+				ret = charger_dev_get_chg_type(mci->chg_dev[0], &type);
+			}
+			break;
+		default:
+			break;
+		}
+	}
+
+	dev_info(mci->dev, "%s chg_type=%s, attach=%d\n", __func__, lc_chg_type_names[type], mci->typec_attach[0]);
+
+	return ret;
+}
+
+static int lc_chg_type_chgdev_nb(struct notifier_block *nb, unsigned long event,
+				 void *data)
+{
+	struct mtk_ctd_info *mci =
+		container_of(nb, struct mtk_ctd_info, chg_nb);
+
+	dev_info(mci->dev, "%s evt = %lu\n", __func__, event);
+	switch (event) {
+	case CHARGER_DEV_NOTIFY_FORCE_BC12_DONE:
+		bc12_done_handler(mci);
+		break;
+	default:
+		break;
+	}
+	return NOTIFY_OK;
+}
 
 static int mtk_ctd_probe(struct platform_device *pdev)
 {
@@ -296,9 +438,11 @@ static int mtk_ctd_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	mci->dev = &pdev->dev;
-	ret = of_property_read_u32(np, "nr_port", &mci->nr_port);
+	ret = of_property_read_u32(np, "nr-port", &mci->nr_port);
+	if (ret < 0)
+		ret = of_property_read_u32(np, "nr_port", &mci->nr_port);
 	if (ret < 0) {
-		dev_notice(mci->dev, "Failed to read nr_port property(%d)\n",
+		dev_notice(mci->dev, "Failed to read nr-port property(%d)\n",
 				     ret);
 		mci->nr_port = 1;
 	}
@@ -322,11 +466,15 @@ static int mtk_ctd_probe(struct platform_device *pdev)
 
 	for (i = 0; i < mci->nr_port; i++) {
 #if IS_ENABLED(CONFIG_MTK_CHARGER)
-		ret = snprintf(name, sizeof(name), "chg_name_port%d", i);
+		ret = snprintf(name, sizeof(name), "chg-name-port%d", i);
 		if (ret >= sizeof(name))
-			dev_notice(mci->dev, "chg_name name is truncated\n");
+			dev_notice(mci->dev, "chg-name name is truncated\n");
 
 		ret = of_property_read_string(np, name, &str);
+		if (ret < 0) {
+			snprintf(name, sizeof(name), "chg_name_port%d", i);
+			ret = of_property_read_string(np, name, &str);
+		}
 		if (ret < 0) {
 			dev_notice(mci->dev, "Failed to read %s property(%d)\n",
 					     name, ret);
@@ -349,11 +497,15 @@ static int mtk_ctd_probe(struct platform_device *pdev)
 		}
 #endif /* CONFIG_MTK_CHARGER */
 
-		ret = snprintf(name, sizeof(name), "bc12_sel_port%d", i);
+		ret = snprintf(name, sizeof(name), "bc12-sel-port%d", i);
 		if (ret >= sizeof(name))
-			dev_notice(mci->dev, "bc12_sel name is truncated\n");
+			dev_notice(mci->dev, "bc12-sel name is truncated\n");
 
 		ret = of_property_read_u32(np, name, &mci->bc12_sel[i]);
+		if (ret < 0) {
+			snprintf(name, sizeof(name), "bc12_sel_port%d", i);
+			ret = of_property_read_u32(np, name, &mci->bc12_sel[i]);
+		}
 		if (ret < 0) {
 			dev_notice(mci->dev, "Failed to read %s property(%d)\n",
 					     name, ret);
@@ -363,16 +515,23 @@ static int mtk_ctd_probe(struct platform_device *pdev)
 		if (mci->bc12_sel[i] == MTK_CTD_BY_SUBPMIC_PWR_RDY)
 			goto skip_get_psy;
 
-		ret = snprintf(name, sizeof(name), "bc12_psy_port%d", i);
-		if (ret >= sizeof(name))
-			dev_notice(mci->dev, "bc12_psy name is truncated\n");
-
+		snprintf(name, sizeof(name), "bc12-psy-port%d", i);
 		mci->bc12_psy[i] = devm_power_supply_get_by_phandle(mci->dev,
 								    name);
 		if (IS_ERR_OR_NULL(mci->bc12_psy[i])) {
-			dev_notice(mci->dev, "Failed to get %s\n", name);
-			ret = -ENODEV;
-			goto out;
+			snprintf(name, sizeof(name), "bc12_psy_port%d", i);
+			mci->bc12_psy[i] =
+				devm_power_supply_get_by_phandle(mci->dev, name);
+		}
+		if (IS_ERR_OR_NULL(mci->bc12_psy[i]))
+			mci->bc12_psy[i] = power_supply_get_by_name("primary_chg");
+		if (!mci->bc12_psy[i]) {
+			dev_notice(&pdev->dev, "Failed to get charger psy, charger psy is not ready\n");
+			return -EPROBE_DEFER;
+		}
+		if (IS_ERR(mci->bc12_psy[i])) {
+			dev_notice(&pdev->dev, "Failed to get charger psy\n");
+			return PTR_ERR(mci->bc12_psy[i]);
 		}
 skip_get_psy:
 		ret = snprintf(name, sizeof(name), "type_c_port%d", i);
@@ -397,6 +556,12 @@ skip_get_psy:
 			goto out;
 		}
 	}
+
+	mci->workqueue = create_singlethread_workqueue("mci_bc12_work");
+	INIT_DELAYED_WORK(&mci->bc12_work, bc12_work_func);
+
+	mci->chg_nb.notifier_call = lc_chg_type_chgdev_nb;
+	ret = register_charger_device_notifier(mci->chg_dev[0], &mci->chg_nb);
 
 	mci->attach_task = kthread_run(typec_attach_thread, mci,
 				       "attach_thread");
@@ -444,7 +609,9 @@ static int __init mtk_ctd_init(void)
 {
 	return platform_driver_register(&mtk_ctd_driver);
 }
-device_initcall_sync(mtk_ctd_init);
+
+late_initcall_sync(mtk_ctd_init);
+
 
 static void __exit mtk_ctd_exit(void)
 {

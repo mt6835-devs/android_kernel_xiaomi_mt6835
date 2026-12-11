@@ -125,6 +125,7 @@ enum battery_property {
 	BAT_PROP_INIT_DONE,
 	BAT_PROP_FG_RESET,
 	BAT_PROP_LOG_LEVEL,
+#if IS_ENABLED(CONFIG_CHARGER_SC8989X)
 	BAT_PROP_TYPEC_CC_ORIENTATION,
 	BAT_PROP_SHIPMODE_COUNT_RESET,
 	BAT_PROP_RESISTANCE_ID,
@@ -135,6 +136,26 @@ enum battery_property {
 	BAT_PROP_SHUTDOWN_DELAY,
 	BAT_PROP_BATTERY_TYPE,
 	BAT_PROP_BATTERY_ID,
+#endif
+};
+
+enum mtk_typec_mode {
+	PSY_TYPEC_NONE = 0,
+	PSY_TYPEC_SINK,
+	PSY_TYPEC_SINK_POWERED_CABLE,
+	PSY_TYPEC_SINK_DEBUG_ACCESSORY,
+	PSY_TYPEC_SINK_AUDIO_ADAPTER,
+	PSY_TYPEC_POWERED_CABLE_ONLY,
+	PSY_TYPEC_SOURCE_DEFAULT,
+	PSY_TYPEC_SOURCE_MEDIUM,
+	PSY_TYPEC_SOURCE_HIGH,
+	PSY_TYPEC_DAM_DEFAULT,
+	PSY_TYPEC_DAM_MEDIUM,
+	PSY_TYPEC_DAM_HIGH,
+	PSY_TYPEC_NON_COMPLIANT,
+	PSY_TYPEC_RP_STD_STD,
+	PSY_TYPEC_RP_MED_MED,
+	PSY_TYPEC_RP_HIGH_HIGH,
 };
 
 enum property_control_data {
@@ -144,31 +165,6 @@ enum property_control_data {
 	CONTROL_GAUGE_PROP_BATTERY_VOLTAGE,
 	CONTROL_GAUGE_PROP_BATTERY_TEMPERATURE_ADC,
 	CONTROL_MAX,
-};
-
-enum mtk_typec_mode {
-	PSY_TYPEC_NONE = 0,
-
-	/* Acting as source */
-	PSY_TYPEC_SINK,		/* Rd only */
-	PSY_TYPEC_SINK_POWERED_CABLE,	/* Rd/Ra */
-	PSY_TYPEC_SINK_DEBUG_ACCESSORY,/* Rd/Rd */
-	PSY_TYPEC_SINK_AUDIO_ADAPTER,	/* Ra/Ra */
-	PSY_TYPEC_POWERED_CABLE_ONLY,	/* Ra only */
-
-	/* Acting as sink */
-	PSY_TYPEC_SOURCE_DEFAULT,	/* Rp default */
-	PSY_TYPEC_SOURCE_MEDIUM,	/* Rp 1.5A */
-	PSY_TYPEC_SOURCE_HIGH,		/* Rp 3A */
-	PSY_TYPEC_DAM_DEFAULT,		/* Rp-1.5A/Rp-3A */
-	PSY_TYPEC_DAM_MEDIUM,		/* Rp-Default/Rp-1.5A */
-	PSY_TYPEC_DAM_HIGH,		/* Rp-Default/Rp-3A */
-
-	/* Non Compliant */
-	PSY_TYPEC_NON_COMPLIANT,
-	PSY_TYPEC_RP_STD_STD,		/* Rp-Default/Rp-Default */
-	PSY_TYPEC_RP_MED_MED,		/* Rp-1.5A/Rp-1.5A */
-	PSY_TYPEC_RP_HIGH_HIGH,	/* Rp-3A/Rp-3A */
 };
 
 #define I2C_FAIL_TH 3
@@ -192,6 +188,25 @@ struct property_control {
 	int last_binder_counter;
 	ktime_t pre_log_time;
 };
+#define BATT_MA_AVG_SAMPLES	8
+struct batt_params {
+	bool			update_now;
+	int			batt_raw_soc;
+	int			batt_soc;
+	int			samples_num;
+	int			samples_index;
+	int			batt_ma_avg_samples[BATT_MA_AVG_SAMPLES];
+	int			batt_ma_avg;
+	int			batt_ma_prev;
+	int			batt_ma;
+	int			batt_mv;
+	int			batt_temp;
+	int			batt_rmc;/* Remaining capacity */
+	int			batt_volt;
+	int			batt_curr;
+	int			batt_status;
+	ktime_t		last_soc_change_time;
+};
 struct battery_data {
 	struct power_supply_desc psd;
 	struct power_supply_config psy_cfg;
@@ -206,6 +221,7 @@ struct battery_data {
 	/* Add for Battery Service */
 	int bat_batt_vol;
 	int bat_batt_temp;
+	struct batt_params    param;
 };
 
 struct VersionControl {
@@ -886,11 +902,11 @@ struct simulator_log {
 /* ============================================================ */
 #define BAT_VOLTAGE_LOW_BOUND 3400
 #define BAT_VOLTAGE_HIGH_BOUND 3450
-#define LOW_TMP_BAT_VOLTAGE_LOW_BOUND 3350
+#define LOW_TMP_BAT_VOLTAGE_LOW_BOUND 3320
 #define SHUTDOWN_TIME 40
 #define AVGVBAT_ARRAY_SIZE 30
 #define INIT_VOLTAGE 3450
-#define BATTERY_SHUTDOWN_TEMPERATURE 70
+#define BATTERY_SHUTDOWN_TEMPERATURE 60
 
 struct shutdown_condition {
 	bool is_overheat;
@@ -1095,6 +1111,9 @@ struct mtk_battery {
 	int bat_cycle_thr;
 	int bat_cycle_car;
 	int bat_cycle_ncar;
+	int soh_update_num;
+	struct workqueue_struct *update_workqueue;
+	struct delayed_work update_delay_work;
 
 	/* power misc */
 	struct shutdown_controller sdc;
@@ -1128,6 +1147,8 @@ struct mtk_battery {
 	/* aging */
 	bool is_reset_aging_factor;
 	int aging_factor;
+	int soh;
+	int ui_soh;
 
 	/* bootmode */
 	u32 bootmode;
@@ -1158,13 +1179,12 @@ struct mtk_battery {
 	int (*resume)(struct mtk_battery *gm);
 
 	int log_level;
+	int c_car;
 
-	/* Add for pmic shipmode */
-	bool ship_mode;
-
-	/* Add for shutdown delay */
-	bool shutdown_delay;
-	bool fake_shutdown_delay_enable;
+	int fg_det_bat_exist;
+	int fake_temp;
+	int fake_cycle;
+	int is_eu_model;
 };
 
 struct mtk_battery_sysfs_field_info {
@@ -1234,6 +1254,7 @@ extern int get_shutdown_cond_flag(struct mtk_battery *gm);
 extern void set_shutdown_cond_flag(struct mtk_battery *gm, int val);
 extern bool set_charge_power_sel(enum charge_sel select);
 extern int dump_pseudo100(enum charge_sel select);
+extern void update_cycle_work(struct work_struct *work);
 /*mtk_battery.c end */
 
 /* mtk_battery_algo.c */
@@ -1243,26 +1264,16 @@ extern void fg_bat_temp_int_internal(struct mtk_battery *gm);
 /* mtk_battery_algo.c end */
 extern void disable_all_irq(struct mtk_battery *gm);
 
-extern int typec_cc_orientation;
-
+#if IS_ENABLED(CONFIG_CHARGER_SC8989X)
 extern int real_type;
-static int real_type_flag = 0;
-
-//functions for input suppend
+static int real_type_flag;
 extern int input_suspend_get_flag(void);
 extern int input_suspend_set_flag(int val);
-
-/* add for typec_mode*/
 extern int typec_mode;
-static int typec_mode_flag = 0;
-
-/* add for mtbf_current*/
+static int typec_mode_flag;
 extern int mtbf_current;
-
-/*add for battery_type*/
-static int battery_type_flag = 0;
-
-/*add for battery_id*/
-static int battery_id_flag = 0;
+static int battery_type_flag;
+static int battery_id_flag;
+#endif
 
 #endif /* __MTK_BATTERY_INTF_H__ */
