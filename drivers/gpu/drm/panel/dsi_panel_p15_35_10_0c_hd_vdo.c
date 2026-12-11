@@ -717,7 +717,7 @@ static struct mtk_panel_funcs ext_funcs = {
 	.get_panel_info = panel_get_panel_info,
 	.cabc_control_lc = lcm_cabc_control_lc,
 	.normal_hbm_control = lcm_hbm_control_lc,
-	.esd_restore_backlight = lcm_esd_restore_backlight,
+	.LC_esd_restore_backlight = lcm_esd_restore_backlight,
 	.send_ddic_cmd_pack = lcm_send_ddic_cmd_pack,
 };
 
