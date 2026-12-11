@@ -2832,10 +2832,7 @@ static int mtk_charger_plug_out(struct mtk_charger *info)
 	struct chg_alg_device *alg;
 	struct battery_info *bat = &(info->bat);
 	struct chg_alg_notify notify;
-	int i;
-#if IS_ENABLED(CONFIG_XM_SMART_CHG)
-	int ret;
-#endif
+	int i, ret;
 
 	chr_err("%s\n", __func__);
 	info->chr_type = POWER_SUPPLY_TYPE_UNKNOWN;
@@ -4321,6 +4318,31 @@ static char *mtk_charger_supplied_to[] = {
 	"battery"
 };
 
+#if IS_ENABLED(CONFIG_CHARGER_SC8989X)
+static struct mtk_charger *static_info;
+int charger_manager_pd_is_online(void)
+{
+	if (!static_info)
+		return 0;
+
+	if (static_info->usb_type == POWER_SUPPLY_USB_TYPE_UNKNOWN ||
+	    static_info->chr_type == POWER_SUPPLY_TYPE_UNKNOWN)
+		return 0;
+
+	if (static_info->pd_type == MTK_PD_CONNECT_PE_READY_SNK ||
+	    static_info->pd_type == MTK_PD_CONNECT_PE_READY_SNK_PD30 ||
+	    static_info->pd_type == MTK_PD_CONNECT_PE_READY_SNK_APDO) {
+		if (static_info->usb_type != POWER_SUPPLY_USB_TYPE_PD) {
+			static_info->usb_type = POWER_SUPPLY_USB_TYPE_PD;
+			static_info->chr_type = POWER_SUPPLY_TYPE_USB_PD;
+		}
+		return 1;
+	}
+	return 0;
+}
+EXPORT_SYMBOL(charger_manager_pd_is_online);
+#endif
+
 static int mtk_charger_probe(struct platform_device *pdev)
 {
 	struct mtk_charger *info = NULL;
@@ -4562,31 +4584,6 @@ static int mtk_charger_probe(struct platform_device *pdev)
 	/* 9 = LOW_POWER_OFF_CHARGING_BOOT */
 	if (info != NULL && info->bootmode != 8 && info->bootmode != 9)
 		mtk_charger_force_disable_power_path(info, CHG1_SETTING, true);
-
-#if IS_ENABLED(CONFIG_CHARGER_SC8989X)
-static struct mtk_charger *static_info;
-int charger_manager_pd_is_online(void)
-{
-	if (!static_info)
-		return 0;
-
-	if (static_info->usb_type == POWER_SUPPLY_USB_TYPE_UNKNOWN ||
-	    static_info->chr_type == POWER_SUPPLY_TYPE_UNKNOWN)
-		return 0;
-
-	if (static_info->pd_type == MTK_PD_CONNECT_PE_READY_SNK ||
-	    static_info->pd_type == MTK_PD_CONNECT_PE_READY_SNK_PD30 ||
-	    static_info->pd_type == MTK_PD_CONNECT_PE_READY_SNK_APDO) {
-		if (static_info->usb_type != POWER_SUPPLY_USB_TYPE_PD) {
-			static_info->usb_type = POWER_SUPPLY_USB_TYPE_PD;
-			static_info->chr_type = POWER_SUPPLY_TYPE_USB_PD;
-		}
-		return 1;
-	}
-	return 0;
-}
-EXPORT_SYMBOL(charger_manager_pd_is_online);
-#endif
 
 	INIT_DELAYED_WORK(&info->charge_monitor_work, charge_monitor_func);
 #if IS_ENABLED(CONFIG_CHARGER_SC8989X)
