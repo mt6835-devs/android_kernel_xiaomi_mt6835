@@ -102,3 +102,6 @@ obj-$(CONFIG_MTK_MT6382_BDG) += spi_slave_drv/
 obj-$(CONFIG_SIMTRAY_STATUS) += simtray/
 #add cpumaxfreq
 obj-$(CONFIG_CPUMAXFREQ_SUPPORT) += cpumaxfreq/
+obj-$(CONFIG_BOOT_INFO_SUPPORT) += bootinfo/
+obj-$(CONFIG_BOARD_ID_SUPPORT) += board_id/
+obj-$(CONFIG_WIFI_ANT_CHECK_SUPPORT) += wifi_ant_check/
