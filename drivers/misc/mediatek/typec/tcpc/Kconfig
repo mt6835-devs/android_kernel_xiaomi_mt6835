@@ -33,6 +33,15 @@ config TCPC_RT1711H
 	  TypeC port Controller
 	  Driver
 
+config TCPC_UPM7610
+	tristate "Richtek RT1711H TypeC port Controller Driver"
+	default n
+	help
+	  Say Y to enable
+	  Richtek UPM7610
+	  TypeC port Controller
+	  Driver
+
 config TCPC_MT6360
 	tristate "MediaTek MT6360 TypeC port Controller Driver"
 	depends on TCPC_CLASS
@@ -67,11 +76,21 @@ config TCPC_MT6375
 	tristate "Mediatek MT6375 Type-C chip driver"
 	depends on TCPC_CLASS
 	depends on MFD_MT6375
+	select WAIT_TX_RETRY_DONE
 	help
 	  Say Y to enable MediaTek MT6375
 	  Mediatek MT6375 Type-C chip driver that works with
 	  Type-C Port Controller Manager to provide USB PD and USB
 	  Type-C functionalities.
+
+config WAIT_TX_RETRY_DONE
+	bool "Wait TX DONE to send Hardreset"
+	depends on TCPC_CLASS
+	help
+	  Select this to
+	  ait TX DONE
+          to send
+          Hardreset.
 
 config USB_PD_VBUS_STABLE_TOUT
 	int "PD VBUS Stable Timeout"

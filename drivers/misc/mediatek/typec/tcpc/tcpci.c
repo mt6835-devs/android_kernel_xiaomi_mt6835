@@ -81,14 +81,13 @@ static int tcpc_check_notify_time(struct tcpc_device *tcpc,
 #endif
 	return ret;
 }
-#endif /* CONFIG_TCPC_NOTIFICATION_BLOCKING */
+#endif /* CONFIG_TCPC_NOTIFICATION_NON_BLOCKING */
 
 int tcpci_check_vbus_valid_from_ic(struct tcpc_device *tcpc)
 {
-	uint16_t power_status;
 	int vbus_level = tcpc->vbus_level;
 
-	if (tcpci_get_power_status(tcpc, &power_status) == 0) {
+	if (tcpci_get_power_status(tcpc) == 0) {
 		if (vbus_level != tcpc->vbus_level) {
 			TCPC_INFO("[Warning] ps_changed %d -> %d\n",
 				vbus_level, tcpc->vbus_level);
@@ -101,23 +100,23 @@ EXPORT_SYMBOL(tcpci_check_vbus_valid_from_ic);
 
 int tcpci_set_auto_dischg_discnt(struct tcpc_device *tcpc, bool en)
 {
-	int rv = 0;
+	int ret = 0;
 
 	if (tcpc->ops->set_auto_dischg_discnt)
-		rv = tcpc->ops->set_auto_dischg_discnt(tcpc, en);
+		ret = tcpc->ops->set_auto_dischg_discnt(tcpc, en);
 
-	return rv;
+	return ret;
 }
 EXPORT_SYMBOL(tcpci_set_auto_dischg_discnt);
 
 int tcpci_get_vbus_voltage(struct tcpc_device *tcpc, u32 *vbus)
 {
-	int rv = 0;
+	int ret = 0;
 
 	if (tcpc->ops->get_vbus_voltage)
-		rv = tcpc->ops->get_vbus_voltage(tcpc, vbus);
+		ret = tcpc->ops->get_vbus_voltage(tcpc, vbus);
 
-	return rv;
+	return ret;
 }
 EXPORT_SYMBOL(tcpci_get_vbus_voltage);
 
@@ -147,12 +146,12 @@ EXPORT_SYMBOL(tcpci_fault_status_clear);
 
 int tcpci_set_alert_mask(struct tcpc_device *tcpc, uint32_t mask)
 {
-	int rv = 0;
+	int ret = 0;
 
 	if (tcpc->ops->set_alert_mask)
-		return tcpc->ops->set_alert_mask(tcpc, mask);
+		ret = tcpc->ops->set_alert_mask(tcpc, mask);
 
-	return rv;
+	return ret;
 }
 EXPORT_SYMBOL(tcpci_set_alert_mask);
 
@@ -165,14 +164,17 @@ int tcpci_get_alert_mask(
 }
 EXPORT_SYMBOL(tcpci_get_alert_mask);
 
-int tcpci_get_alert_status(
-	struct tcpc_device *tcpc, uint32_t *alert)
+int tcpci_get_alert_status_and_mask(
+	struct tcpc_device *tcpc, uint32_t *alert, uint32_t *mask)
 {
-	PD_BUG_ON(tcpc->ops->get_alert_status == NULL);
+	int ret = 0;
 
-	return tcpc->ops->get_alert_status(tcpc, alert);
+	if (tcpc->ops->get_alert_status_and_mask)
+		ret = tcpc->ops->get_alert_status_and_mask(tcpc, alert, mask);
+
+	return ret;
 }
-EXPORT_SYMBOL(tcpci_get_alert_status);
+EXPORT_SYMBOL(tcpci_get_alert_status_and_mask);
 
 int tcpci_get_fault_status(
 	struct tcpc_device *tcpc, uint8_t *fault)
@@ -185,18 +187,17 @@ int tcpci_get_fault_status(
 }
 EXPORT_SYMBOL(tcpci_get_fault_status);
 
-int tcpci_get_power_status(
-	struct tcpc_device *tcpc, uint16_t *pw_status)
+int tcpci_get_power_status(struct tcpc_device *tcpc)
 {
 	int ret;
 
 	PD_BUG_ON(tcpc->ops->get_power_status == NULL);
 
-	ret = tcpc->ops->get_power_status(tcpc, pw_status);
+	ret = tcpc->ops->get_power_status(tcpc);
 	if (ret < 0)
 		return ret;
 
-	tcpci_vbus_level_init(tcpc, *pw_status);
+	tcpci_vbus_level_refresh(tcpc);
 	return 0;
 }
 EXPORT_SYMBOL(tcpci_get_power_status);
@@ -204,7 +205,6 @@ EXPORT_SYMBOL(tcpci_get_power_status);
 int tcpci_init(struct tcpc_device *tcpc, bool sw_reset)
 {
 	int ret;
-	uint16_t power_status;
 
 	PD_BUG_ON(tcpc->ops->init == NULL);
 
@@ -212,7 +212,7 @@ int tcpci_init(struct tcpc_device *tcpc, bool sw_reset)
 	if (ret < 0)
 		return ret;
 
-	return tcpci_get_power_status(tcpc, &power_status);
+	return tcpci_get_power_status(tcpc);
 }
 EXPORT_SYMBOL(tcpci_init);
 
@@ -293,23 +293,8 @@ int tcpci_set_polarity(struct tcpc_device *tcpc, int polarity)
 }
 EXPORT_SYMBOL(tcpci_set_polarity);
 
-int tcpci_set_low_rp_duty(struct tcpc_device *tcpc, bool low_rp)
-{
-#if CONFIG_TYPEC_CAP_LOW_RP_DUTY
-	if (low_rp)
-		TCPC_INFO("low_rp_duty\n");
-
-	if (tcpc->ops->set_low_rp_duty)
-		return tcpc->ops->set_low_rp_duty(tcpc, low_rp);
-#endif	/* CONFIG_TYPEC_CAP_LOW_RP_DUTY */
-
-	return 0;
-}
-EXPORT_SYMBOL(tcpci_set_low_rp_duty);
-
 int tcpci_set_vconn(struct tcpc_device *tcpc, int enable)
 {
-#if CONFIG_TCPC_SOURCE_VCONN
 	struct tcp_notify tcp_noti;
 
 	if (tcpc->tcpc_source_vconn == enable)
@@ -323,30 +308,14 @@ int tcpci_set_vconn(struct tcpc_device *tcpc, int enable)
 
 	if (tcpc->ops->set_vconn)
 		return tcpc->ops->set_vconn(tcpc, enable);
-#endif	/* CONFIG_TCPC_SOURCE_VCONN */
 
 	return 0;
 }
 EXPORT_SYMBOL(tcpci_set_vconn);
 
-int tcpci_is_low_power_mode(struct tcpc_device *tcpc)
-{
-	int rv = 1;
-
-#if CONFIG_TCPC_LOW_POWER_MODE
-	if (tcpc->ops->is_low_power_mode)
-		rv = tcpc->ops->is_low_power_mode(tcpc);
-#endif	/* CONFIG_TCPC_LOW_POWER_MODE */
-
-	return rv;
-}
-EXPORT_SYMBOL(tcpci_is_low_power_mode);
-
 int tcpci_set_low_power_mode(struct tcpc_device *tcpc, bool en)
 {
-	int rv = 0;
-#if CONFIG_TCPC_LOW_POWER_MODE
-	int pull = TYPEC_CC_OPEN, i = 0;
+	int ret = 0, pull = TYPEC_CC_OPEN;
 
 	tcpc->typec_lpm = en;
 	if (!tcpc_typec_is_cc_open_state(tcpc)) {
@@ -363,71 +332,23 @@ int tcpci_set_low_power_mode(struct tcpc_device *tcpc, bool en)
 		}
 	}
 
-	/* [Workaround]
-	 * rx_buffer can't clear, try to reset protocol before disable bmc clock
-	 */
-	if (en) {
-		rv = tcpci_protocol_reset(tcpc);
-		for (i = 0; i < 2; i++) {
-			rv = tcpci_alert_status_clear(tcpc,
-				TCPC_REG_ALERT_RX_ALL_MASK);
-			if (rv < 0)
-				TCPC_INFO("%s:%d clear rx event fail\n",
-					  __func__, i);
-		}
-	}
 	if (tcpc->ops->set_low_power_mode)
-		rv = tcpc->ops->set_low_power_mode(tcpc, en, pull);
-#endif	/* CONFIG_TCPC_LOW_POWER_MODE */
+		ret = tcpc->ops->set_low_power_mode(tcpc, en, pull);
 
-	return rv;
+	return ret;
 }
 EXPORT_SYMBOL(tcpci_set_low_power_mode);
 
-int tcpci_set_watchdog(struct tcpc_device *tcpc, bool en)
-{
-	int rv = 0;
-
-	if (tcpc->tcpc_flags & TCPC_FLAGS_WATCHDOG_EN)
-		if (tcpc->ops->set_watchdog)
-			rv = tcpc->ops->set_watchdog(tcpc, en);
-
-	return rv;
-}
-EXPORT_SYMBOL(tcpci_set_watchdog);
-
 int tcpci_alert_vendor_defined_handler(struct tcpc_device *tcpc)
 {
-	int rv = 0;
+	int ret = 0;
 
 	if (tcpc->ops->alert_vendor_defined_handler)
-		rv = tcpc->ops->alert_vendor_defined_handler(tcpc);
+		ret = tcpc->ops->alert_vendor_defined_handler(tcpc);
 
-	return rv;
+	return ret;
 }
 EXPORT_SYMBOL(tcpci_alert_vendor_defined_handler);
-
-int tcpci_is_vsafe0v(struct tcpc_device *tcpc)
-{
-	int rv = -EOPNOTSUPP;
-
-	if (tcpc->ops->is_vsafe0v)
-		rv = tcpc->ops->is_vsafe0v(tcpc);
-
-	return rv;
-}
-EXPORT_SYMBOL(tcpci_is_vsafe0v);
-
-int tcpci_get_chip_id(struct tcpc_device *tcpc, uint32_t *chip_id)
-{
-       if (tcpc->ops->get_chip_id == NULL)
-               return -ENOTSUPP;
-       else
-               tcpc->ops->get_chip_id(tcpc, chip_id);
-
-       return 0;
-}
-EXPORT_SYMBOL(tcpci_get_chip_id);
 
 #if CONFIG_WATER_DETECTION
 int tcpci_set_water_protection(struct tcpc_device *tcpc, bool en)
@@ -482,14 +403,49 @@ EXPORT_SYMBOL(tcpci_notify_typec_otp);
 
 int tcpci_set_cc_hidet(struct tcpc_device *tcpc, bool en)
 {
-	int rv = 0;
+	int ret = 0, cc_hi = 0;
 
-	if (tcpc->ops->set_cc_hidet)
-		rv = tcpc->ops->set_cc_hidet(tcpc, en);
+	if (!tcpc->ops->set_cc_hidet)
+		goto out;
 
-	return rv;
+	ret = tcpc->ops->set_cc_hidet(tcpc, en);
+	if (ret < 0)
+		goto out;
+	tcpc->cc_hidet_en = en;
+	if (en) {
+		cc_hi = tcpc_typec_get_rp_present_flag(tcpc);
+		if (tcpc->ops->get_cc_hi)
+			cc_hi |= tcpc->ops->get_cc_hi(tcpc);
+	} else
+		cc_hi = TCPM_ERROR_UNKNOWN;
+	ret = tcpc_typec_handle_cc_hi(tcpc, cc_hi);
+out:
+	return ret;
 }
 EXPORT_SYMBOL(tcpci_set_cc_hidet);
+
+int tcpci_set_vbus_short_cc_en(struct tcpc_device *tcpc, bool cc1, bool cc2)
+{
+	int ret = 0;
+
+	if (tcpc->ops->set_vbus_short_cc_en)
+		ret = tcpc->ops->set_vbus_short_cc_en(tcpc, cc1, cc2);
+
+	return ret;
+}
+EXPORT_SYMBOL(tcpci_set_vbus_short_cc_en);
+
+int tcpci_notify_vbus_short_cc_status(struct tcpc_device *tcpc, bool vsc_status, bool short_cc)
+{
+	struct tcp_notify tcp_noti;
+
+	tcp_noti.vsc_status.short_status = vsc_status;
+	tcp_noti.vsc_status.short_cc = short_cc;
+	TCPC_DBG("notify_vbus_short_cc: %d\n", vsc_status);
+	return tcpc_check_notify_time(tcpc, &tcp_noti, TCP_NOTIFY_IDX_MISC,
+					TCP_NOTIFY_VBUS_SHORT_CC);
+}
+EXPORT_SYMBOL(tcpci_notify_vbus_short_cc_status);
 
 int tcpci_notify_wd0_state(struct tcpc_device *tcpc, bool wd0_state)
 {
@@ -502,38 +458,6 @@ int tcpci_notify_wd0_state(struct tcpc_device *tcpc, bool wd0_state)
 				      TCP_NOTIFY_WD0_STATE);
 }
 EXPORT_SYMBOL(tcpci_notify_wd0_state);
-
-int tcpci_notify_plug_out(struct tcpc_device *tcpc)
-{
-	struct tcp_notify tcp_noti;
-
-	memset(&tcp_noti, 0, sizeof(tcp_noti));
-	return tcpc_check_notify_time(tcpc, &tcp_noti, TCP_NOTIFY_IDX_MISC,
-				      TCP_NOTIFY_PLUG_OUT);
-}
-EXPORT_SYMBOL(tcpci_notify_plug_out);
-
-int tcpci_set_floating_ground(struct tcpc_device *tcpc, bool en)
-{
-	int rv = 0;
-
-	if (tcpc->ops->set_floating_ground)
-		rv = tcpc->ops->set_floating_ground(tcpc, en);
-
-	return rv;
-}
-EXPORT_SYMBOL(tcpci_set_floating_ground);
-
-int tcpci_set_otp_fwen(struct tcpc_device *tcpc, bool en)
-{
-	int rv = 0;
-
-	if (tcpc->ops->set_otp_fwen)
-		rv = tcpc->ops->set_otp_fwen(tcpc, en);
-
-	return rv;
-}
-EXPORT_SYMBOL(tcpci_set_otp_fwen);
 
 #if IS_ENABLED(CONFIG_USB_POWER_DELIVERY)
 
@@ -584,16 +508,23 @@ void tcpc_tx_pending_work_func(struct work_struct *work)
 
 static void tcpc_wait_tx_done(struct tcpc_device *tcpc)
 {
+#if TCPC_INFO_ENABLE
 	long ret = 0;
+#endif /* TCPC_INFO_ENABLE */
 	const u64 j = jiffies;
 
 	if (time_after_eq64(j, tcpc->tx_jiffies + tcpc->tx_jiffies_max))
 		return;
 
+#if TCPC_INFO_ENABLE
 	ret = wait_event_timeout(tcpc->tx_wait_que,
 				 !atomic_read(&tcpc->tx_pending),
 				 tcpc->tx_jiffies + tcpc->tx_jiffies_max - j);
 	TCPC_INFO("%s ret = %ld\n", __func__, ret);
+#else
+	wait_event_timeout(tcpc->tx_wait_que, !atomic_read(&tcpc->tx_pending),
+			   tcpc->tx_jiffies + tcpc->tx_jiffies_max - j);
+#endif /* TCPC_INFO_ENABLE */
 }
 
 int tcpci_transmit(struct tcpc_device *tcpc,
@@ -601,15 +532,14 @@ int tcpci_transmit(struct tcpc_device *tcpc,
 {
 	int ret = 0;
 	unsigned int bits = 0;
-	struct pd_port *pd_port = &tcpc->pd_port;
 
 	PD_BUG_ON(tcpc->ops->transmit == NULL);
 
 	tcpc_wait_tx_done(tcpc);
 
-	mutex_lock(&pd_port->rxbuf_lock);
+	mutex_lock(&tcpc->rxbuf_lock);
 	ret = tcpc->ops->transmit(tcpc, type, header, data);
-	mutex_unlock(&pd_port->rxbuf_lock);
+	mutex_unlock(&tcpc->rxbuf_lock);
 	if (ret < 0)
 		return ret;
 
@@ -663,13 +593,12 @@ EXPORT_SYMBOL(tcpci_transmit);
 int tcpci_retransmit(struct tcpc_device *tcpc)
 {
 	int ret = 0;
-	struct pd_port *pd_port = &tcpc->pd_port;
 
 	tcpc_wait_tx_done(tcpc);
 
-	mutex_lock(&pd_port->rxbuf_lock);
+	mutex_lock(&tcpc->rxbuf_lock);
 	ret = tcpc->ops->retransmit(tcpc);
-	mutex_unlock(&pd_port->rxbuf_lock);
+	mutex_unlock(&tcpc->rxbuf_lock);
 	if (ret < 0)
 		return ret;
 
@@ -706,11 +635,11 @@ int tcpci_notify_typec_state(struct tcpc_device *tcpc)
 {
 	struct tcp_notify tcp_noti;
 
+	tcp_noti.typec_state.rp_level = tcpc->typec_remote_rp_level;
+	tcp_noti.typec_state.local_rp_level = tcpc->typec_local_rp_level;
 	tcp_noti.typec_state.polarity = tcpc->typec_polarity;
 	tcp_noti.typec_state.old_state = tcpc->typec_attach_old;
 	tcp_noti.typec_state.new_state = tcpc->typec_attach_new;
-	tcp_noti.typec_state.rp_level = tcpc->typec_remote_rp_level;
-	tcp_noti.typec_state.local_rp_level = tcpc->typec_local_rp_level;
 
 	return tcpc_check_notify_time(tcpc, &tcp_noti,
 		TCP_NOTIFY_IDX_USB, TCP_NOTIFY_TYPEC_STATE);
@@ -728,6 +657,16 @@ int tcpci_notify_role_swap(
 }
 EXPORT_SYMBOL(tcpci_notify_role_swap);
 
+int tcpci_notify_pd_mode(struct tcpc_device *tcpc)
+{
+	struct tcp_notify tcp_noti;
+
+	memset(&tcp_noti, 0, sizeof(tcp_noti));
+	return tcpc_check_notify_time(tcpc, &tcp_noti,
+		TCP_NOTIFY_IDX_USB, TCP_NOTIFY_PD_MODE);
+}
+EXPORT_SYMBOL(tcpci_notify_pd_mode);
+
 int tcpci_notify_pd_state(struct tcpc_device *tcpc, uint8_t connect)
 {
 	struct tcp_notify tcp_noti;
@@ -737,44 +676,6 @@ int tcpci_notify_pd_state(struct tcpc_device *tcpc, uint8_t connect)
 		TCP_NOTIFY_IDX_USB, TCP_NOTIFY_PD_STATE);
 }
 EXPORT_SYMBOL(tcpci_notify_pd_state);
-
-int tcpci_set_intrst(struct tcpc_device *tcpc, bool en)
-{
-#if CONFIG_TCPC_INTRST_EN
-	if (tcpc->ops->set_intrst)
-		tcpc->ops->set_intrst(tcpc, en);
-#endif	/* CONFIG_TCPC_INTRST_EN */
-
-	return 0;
-}
-EXPORT_SYMBOL(tcpci_set_intrst);
-
-int tcpci_enable_watchdog(struct tcpc_device *tcpc, bool en)
-{
-	if (!(tcpc->tcpc_flags & TCPC_FLAGS_WATCHDOG_EN))
-		return 0;
-
-	TCPC_DBG2("enable_WG: %d\n", en);
-
-	if (tcpc->typec_watchdog == en)
-		return 0;
-
-	mutex_lock(&tcpc->access_lock);
-	tcpc->typec_watchdog = en;
-
-	if (tcpc->ops->set_watchdog)
-		tcpc->ops->set_watchdog(tcpc, en);
-
-#if CONFIG_TCPC_INTRST_EN
-	if (!en || tcpc->attach_wake_lock.active)
-		tcpci_set_intrst(tcpc, en);
-#endif	/* CONFIG_TCPC_INTRST_EN */
-
-	mutex_unlock(&tcpc->access_lock);
-
-	return 0;
-}
-EXPORT_SYMBOL(tcpci_enable_watchdog);
 
 int tcpci_source_vbus(
 	struct tcpc_device *tcpc, uint8_t type, int mv, int ma)
@@ -805,12 +706,11 @@ int tcpci_source_vbus(
 			ma = 0;
 	}
 
-	tcp_noti.vbus_state.ma = ma;
 	tcp_noti.vbus_state.mv = mv;
+	tcp_noti.vbus_state.ma = ma;
 	tcp_noti.vbus_state.type = type;
 
-	tcpci_enable_watchdog(tcpc, mv != 0);
-	TCPC_DBG("source_vbus: %d mV, %d mA\n", mv, ma);
+	TCPC_DBG("source_vbus(0x%02X): %d mV, %d mA\n", type, mv, ma);
 	return tcpc_check_notify_time(tcpc, &tcp_noti,
 		TCP_NOTIFY_IDX_VBUS, TCP_NOTIFY_SOURCE_VBUS);
 }
@@ -830,11 +730,11 @@ int tcpci_sink_vbus(
 	if (ma < 0) {
 		if (mv != 0) {
 			switch (tcpc->typec_remote_rp_level) {
-			case TYPEC_CC_VOLT_SNK_1_5:
-				ma = 1500;
-				break;
 			case TYPEC_CC_VOLT_SNK_3_0:
 				ma = 3000;
+				break;
+			case TYPEC_CC_VOLT_SNK_1_5:
+				ma = 1500;
 				break;
 			case TYPEC_CC_VOLT_SNK_DFT:
 			default:
@@ -849,11 +749,15 @@ int tcpci_sink_vbus(
 			ma = 0;
 	}
 
-	tcp_noti.vbus_state.ma = ma;
+	tcpc->sink_vbus_mv = mv;
+	tcpc->sink_vbus_ma = ma;
+	tcpc->sink_vbus_type = type;
+
 	tcp_noti.vbus_state.mv = mv;
+	tcp_noti.vbus_state.ma = ma;
 	tcp_noti.vbus_state.type = type;
 
-	TCPC_DBG("sink_vbus: %d mV, %d mA\n", mv, ma);
+	TCPC_DBG("sink_vbus(0x%02X): %d mV, %d mA\n", type, mv, ma);
 	return tcpc_check_notify_time(tcpc, &tcp_noti,
 		TCP_NOTIFY_IDX_VBUS, TCP_NOTIFY_SINK_VBUS);
 }
@@ -865,7 +769,6 @@ int tcpci_disable_vbus_control(struct tcpc_device *tcpc)
 	struct tcp_notify tcp_noti;
 
 	TCPC_DBG("disable_vbus\n");
-	tcpci_enable_watchdog(tcpc, false);
 
 	return tcpc_check_notify_time(tcpc, &tcp_noti,
 		TCP_NOTIFY_IDX_VBUS, TCP_NOTIFY_DIS_VBUS_CTRL);
@@ -902,7 +805,6 @@ int tcpci_notify_attachwait_state(struct tcpc_device *tcpc, bool as_sink)
 #else
 	return 0;
 #endif	/* CONFIG_TYPEC_NOTIFY_ATTACHWAIT */
-
 }
 EXPORT_SYMBOL(tcpci_notify_attachwait_state);
 
@@ -977,6 +879,26 @@ int tcpci_enable_force_discharge(struct tcpc_device *tcpc, bool en, int mv)
 }
 EXPORT_SYMBOL(tcpci_enable_force_discharge);
 
+int tcpci_notify_ps_change(struct tcpc_device *tcpc, int vbus_level)
+{
+	struct tcp_notify tcp_noti;
+
+	tcp_noti.vbus_level = vbus_level;
+	return tcpc_check_notify_time(tcpc, &tcp_noti,
+		TCP_NOTIFY_IDX_MISC, TCP_NOTIFY_PS_CHANGE);
+}
+EXPORT_SYMBOL(tcpci_notify_ps_change);
+
+int tcpci_notify_cc_hi(struct tcpc_device *tcpc, int cc_hi)
+{
+	struct tcp_notify tcp_noti;
+
+	tcp_noti.cc_hi = cc_hi;
+	return tcpc_check_notify_time(tcpc, &tcp_noti,
+		TCP_NOTIFY_IDX_MISC, TCP_NOTIFY_CC_HI);
+}
+EXPORT_SYMBOL(tcpci_notify_cc_hi);
+
 #if IS_ENABLED(CONFIG_USB_POWER_DELIVERY)
 
 int tcpci_notify_hard_reset_state(struct tcpc_device *tcpc, uint8_t state)
@@ -996,6 +918,16 @@ int tcpci_notify_hard_reset_state(struct tcpc_device *tcpc, uint8_t state)
 		TCP_NOTIFY_IDX_MISC, TCP_NOTIFY_HARD_RESET_STATE);
 }
 EXPORT_SYMBOL(tcpci_notify_hard_reset_state);
+
+int tcpci_notify_wait_new_cap(struct tcpc_device *tcpc)
+{
+	struct tcp_notify tcp_noti;
+
+	memset(&tcp_noti, 0, sizeof(tcp_noti));
+	return tcpc_check_notify_time(tcpc, &tcp_noti,
+		TCP_NOTIFY_IDX_MISC, TCP_NOTIFY_WAIT_NEW_CAP);
+}
+EXPORT_SYMBOL(tcpci_notify_wait_new_cap);
 
 int tcpci_enter_mode(struct tcpc_device *tcpc,
 	uint16_t svid, uint8_t ops, uint32_t mode)
@@ -1022,8 +954,6 @@ int tcpci_exit_mode(struct tcpc_device *tcpc, uint16_t svid)
 }
 EXPORT_SYMBOL(tcpci_exit_mode);
 
-#if CONFIG_USB_PD_ALT_MODE
-
 int tcpci_report_hpd_state(struct tcpc_device *tcpc, uint32_t dp_status)
 {
 	struct tcp_notify tcp_noti;
@@ -1032,9 +962,9 @@ int tcpci_report_hpd_state(struct tcpc_device *tcpc, uint32_t dp_status)
 	/* UFP_D to DFP_D only */
 
 	if (PD_DP_CFG_DFP_D(dp_data->local_config)) {
-		tcp_noti.ama_dp_hpd_state.irq = PD_VDO_DPSTS_HPD_IRQ(dp_status);
+		tcp_noti.ama_dp_hpd_state.irq = PD_VDO_DPSTS_IRQ_HPD(dp_status);
 		tcp_noti.ama_dp_hpd_state.state =
-					PD_VDO_DPSTS_HPD_LVL(dp_status);
+					PD_VDO_DPSTS_HPD_STATE(dp_status);
 		tcpc_check_notify_time(tcpc, &tcp_noti,
 			TCP_NOTIFY_IDX_MODE, TCP_NOTIFY_AMA_DP_HPD_STATE);
 	}
@@ -1071,8 +1001,8 @@ int tcpci_dp_configure(struct tcpc_device *tcpc, uint32_t dp_config)
 		active = 0;
 		break;
 	}
-	tcp_noti.ama_dp_state.signal = PD_DP_CFG_SIGNAL(dp_config);
-	tcp_noti.ama_dp_state.pin_assignment = PD_DP_CFG_PIN(dp_config);
+	tcp_noti.ama_dp_state.signal = DP_CFG_SIGNAL(dp_config);
+	tcp_noti.ama_dp_state.pin_assignment = DP_CFG_PIN(dp_config);
 	DP_INFO("pin assignment: 0x%x\n",
 		tcp_noti.ama_dp_state.pin_assignment);
 	tcp_noti.ama_dp_state.polarity = tcpc->typec_polarity;
@@ -1089,7 +1019,7 @@ int tcpci_dp_attention(struct tcpc_device *tcpc, uint32_t dp_status)
 	struct tcp_notify tcp_noti;
 
 	DP_INFO("Attention: 0x%x\n", dp_status);
-	tcp_noti.ama_dp_attention.state = (uint8_t) dp_status;
+	tcp_noti.ama_dp_attention.state = dp_status;
 	tcpc_check_notify_time(tcpc, &tcp_noti,
 		TCP_NOTIFY_IDX_MODE, TCP_NOTIFY_AMA_DP_ATTENTION);
 	return tcpci_report_hpd_state(tcpc, dp_status);
@@ -1136,28 +1066,26 @@ int tcpci_dp_notify_config_done(struct tcpc_device *tcpc,
 }
 EXPORT_SYMBOL(tcpci_dp_notify_config_done);
 
-#endif	/* CONFIG_USB_PD_ALT_MODE */
-
-#if CONFIG_USB_PD_CUSTOM_VDM
-int tcpci_notify_uvdm(struct tcpc_device *tcpc, bool ack)
+int tcpci_notify_cvdm(struct tcpc_device *tcpc, bool ack)
 {
 	struct tcp_notify tcp_noti;
+	struct tcp_ny_cvdm *cvdm_msg = &tcp_noti.cvdm_msg;
 	struct pd_port *pd_port = &tcpc->pd_port;
 
-	tcp_noti.uvdm_msg.ack = ack;
+	cvdm_msg->ack = ack;
+	cvdm_msg->cable = pd_port->cvdm_cable;
 
 	if (ack) {
-		tcp_noti.uvdm_msg.uvdm_cnt = pd_port->uvdm_cnt;
-		tcp_noti.uvdm_msg.uvdm_svid = pd_port->uvdm_svid;
-		tcp_noti.uvdm_msg.uvdm_data = pd_port->uvdm_data;
+		cvdm_msg->cnt = pd_port->cvdm_cnt;
+		memcpy(cvdm_msg->data, pd_port->cvdm_data,
+		       sizeof(cvdm_msg->data[0]) * cvdm_msg->cnt);
 	}
 
 	tcpc_check_notify_time(tcpc, &tcp_noti,
-		TCP_NOTIFY_IDX_MODE, TCP_NOTIFY_UVDM);
+		TCP_NOTIFY_IDX_MODE, TCP_NOTIFY_CVDM);
 	return 0;
 }
-EXPORT_SYMBOL(tcpci_notify_uvdm);
-#endif	/* CONFIG_USB_PD_CUSTOM_VDM */
+EXPORT_SYMBOL(tcpci_notify_cvdm);
 
 /* ---- Policy Engine (PD30) ---- */
 

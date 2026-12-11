@@ -30,26 +30,24 @@
 
 /* The switch of log message */
 #define TYPEC_INFO_ENABLE	1
-#define TYPEC_INFO2_ENABLE	1
 #define PE_EVENT_DBG_ENABLE	1
 #define PE_STATE_INFO_ENABLE	1
 #define TCPC_INFO_ENABLE	1
-#define TCPC_TIMER_DBG_ENABLE	1
+#define TCPC_TIMER_DBG_ENABLE	0
 #define PE_INFO_ENABLE		1
-#define TCPC_DBG_ENABLE		1
-#define TCPC_DBG2_ENABLE	1
+#define TCPC_DBG_ENABLE		0
+#define TCPC_DBG2_ENABLE	0
 #define DPM_INFO_ENABLE		1
-#define DPM_INFO2_ENABLE	1	
+#define DPM_INFO2_ENABLE	1
 #define DPM_DBG_ENABLE		0
 #define PD_ERR_ENABLE		1
-#define PE_DBG_ENABLE		1
-#define TYPEC_DBG_ENABLE	1
+#define PE_DBG_ENABLE		0
+#define TYPEC_DBG_ENABLE	0
 
 
 #define DP_INFO_ENABLE		1
 #define DP_DBG_ENABLE		1
 
-#define UVDM_INFO_ENABLE	1
 #define TCPM_DBG_ENABLE		1
 
 #define TCPC_ENABLE_ANYMSG	\
@@ -60,20 +58,12 @@
 		(PE_STATE_INFO_ENABLE)|(TCPC_INFO_ENABLE)|\
 		(TCPC_TIMER_DBG_ENABLE)|(TYPEC_DBG_ENABLE)|\
 		(TYPEC_INFO_ENABLE)|\
-		(DP_INFO_ENABLE)|(DP_DBG_ENABLE)|\
-		(UVDM_INFO_ENABLE)|(TCPM_DBG_ENABLE))
+		(DP_INFO_ENABLE)|(DP_DBG_ENABLE)|(TCPM_DBG_ENABLE))
 
 /* Disable VDM DBG Msg */
 #define PE_STATE_INFO_VDM_DIS	0
 #define PE_EVT_INFO_VDM_DIS	0
 #define PE_DBG_RESET_VDM_DIS	1
-
-/* sender response timer will sub delta between transmit & tx_success */
-#if IS_ENABLED(CONFIG_USB_POWER_DELIVERY)
-#define PD_DYNAMIC_SENDER_RESPONSE	1
-#else
-#define PD_DYNAMIC_SENDER_RESPONSE	0
-#endif
 
 #define PD_BUG_ON(x)	WARN_ON(x)
 
@@ -90,6 +80,7 @@ struct tcpc_desc {
 	bool en_fod;
 	bool en_typec_otp;
 	bool en_floatgnd;
+	bool en_vbus_short_cc;
 	u32 wd_sbu_calib_init;
 	u32 wd_sbu_pl_bound;
 	u32 wd_sbu_pl_lbound_c2c;
@@ -103,6 +94,7 @@ struct tcpc_desc {
 };
 
 /*---------------------------------------------------------------------------*/
+#define CONFIG_TYPEC_NOTIFY_ATTACHWAIT 0
 
 #if CONFIG_TYPEC_NOTIFY_ATTACHWAIT_SNK
 #define CONFIG_TYPEC_NOTIFY_ATTACHWAIT 1
@@ -111,7 +103,7 @@ struct tcpc_desc {
 #if CONFIG_TYPEC_NOTIFY_ATTACHWAIT_SRC
 #undef CONFIG_TYPEC_NOTIFY_ATTACHWAIT
 #define CONFIG_TYPEC_NOTIFY_ATTACHWAIT 1
-#endif	/* CONFIG_TYPEC_NOTIFY_ATTACHWAIT_SNK */
+#endif	/* CONFIG_TYPEC_NOTIFY_ATTACHWAIT_SRC */
 
 
 #if CONFIG_TCPC_FORCE_DISCHARGE_EXT
@@ -119,12 +111,7 @@ struct tcpc_desc {
 #endif	/* CONFIG_TCPC_FORCE_DISCHARGE_EXT */
 /*---------------------------------------------------------------------------*/
 
-/* TCPC Power Register Define */
-#define TCPC_REG_POWER_STATUS_EXT_VSAFE0V	(1<<15)	/* extend */
-#define TCPC_REG_POWER_STATUS_VBUS_PRES		(1<<2)
-
 /* TCPC Alert Register Define */
-#define TCPC_REG_ALERT_EXT_WATCHDOG		(1<<(16+2))
 #define TCPC_REG_ALERT_EXT_VBUS_80		(1<<(16+1))
 #define TCPC_REG_ALERT_EXT_WAKEUP		(1<<(16+0))
 
@@ -155,9 +142,7 @@ struct tcpc_desc {
 
 /* TCPC Behavior Flags */
 #define TCPC_FLAGS_RETRY_CRC_DISCARD		(1<<0)
-#define TCPC_FLAGS_LPM_WAKEUP_WATCHDOG		(1<<1)
 #define TCPC_FLAGS_PD_REV30			(1<<2)
-#define TCPC_FLAGS_WATCHDOG_EN			(1<<3)
 #define TCPC_FLAGS_WATER_DETECTION		(1<<4)
 #define TCPC_FLAGS_CABLE_TYPE_DETECTION		(1<<5)
 #define TCPC_FLAGS_VCONN_SAFE5V_ONLY		(1<<6)
@@ -166,6 +151,7 @@ struct tcpc_desc {
 #define TCPC_FLAGS_TYPEC_OTP			(1<<9)
 #define TCPC_FLAGS_FLOATING_GROUND		(1<<10)
 #define TCPC_FLAGS_WD_DUAL_PORT			(1<<11)
+#define TCPC_FLAGS_VBUS_SHORT_CC		(1<<12)
 
 #define TYPEC_CC_PULL(rp_lvl, res)	((rp_lvl & 0x03) << 3 | (res & 0x07))
 
@@ -209,44 +195,30 @@ struct tcpc_ops {
 	int (*init)(struct tcpc_device *tcpc, bool sw_reset);
 	int (*init_alert_mask)(struct tcpc_device *tcpc);
 	int (*alert_status_clear)(struct tcpc_device *tcpc, uint32_t mask);
-	int (*get_chip_id)(struct tcpc_device *tcpc, uint32_t *chip_id);
 	int (*fault_status_clear)(struct tcpc_device *tcpc, uint8_t status);
 	int (*set_alert_mask)(struct tcpc_device *tcpc, uint32_t mask);
 	int (*get_alert_mask)(struct tcpc_device *tcpc, uint32_t *mask);
-	int (*get_alert_status)(struct tcpc_device *tcpc, uint32_t *alert);
-	int (*get_power_status)(struct tcpc_device *tcpc, uint16_t *pwr_status);
+	int (*get_alert_status_and_mask)(struct tcpc_device *tcpc, uint32_t *alert, uint32_t *mask);
+	int (*get_power_status)(struct tcpc_device *tcpc);
 	int (*get_fault_status)(struct tcpc_device *tcpc, uint8_t *status);
 	int (*get_cc)(struct tcpc_device *tcpc, int *cc1, int *cc2);
 	int (*set_cc)(struct tcpc_device *tcpc, int pull);
 	int (*set_polarity)(struct tcpc_device *tcpc, int polarity);
-	int (*set_low_rp_duty)(struct tcpc_device *tcpc, bool low_rp);
 	int (*set_vconn)(struct tcpc_device *tcpc, int enable);
 	int (*deinit)(struct tcpc_device *tcpc);
 	int (*alert_vendor_defined_handler)(struct tcpc_device *tcpc);
 	int (*set_auto_dischg_discnt)(struct tcpc_device *tcpc, bool en);
 	int (*get_vbus_voltage)(struct tcpc_device *tcpc, u32 *vbus);
 
-	int (*is_vsafe0v)(struct tcpc_device *tcpc);
-
 #if CONFIG_WATER_DETECTION
 	int (*set_water_protection)(struct tcpc_device *tcpc, bool en);
 #endif /* CONFIG_WATER_DETECTION */
 	int (*set_cc_hidet)(struct tcpc_device *tcpc, bool en);
+	int (*get_cc_hi)(struct tcpc_device *tcpc);
 
-	int (*set_floating_ground)(struct tcpc_device *tcpc, bool en);
+	int (*set_vbus_short_cc_en)(struct tcpc_device *tcpc, bool cc1, bool cc2);
 
-	int (*set_otp_fwen)(struct tcpc_device *tcpc, bool en);
-
-#if CONFIG_TCPC_LOW_POWER_MODE
-	int (*is_low_power_mode)(struct tcpc_device *tcpc);
 	int (*set_low_power_mode)(struct tcpc_device *tcpc, bool en, int pull);
-#endif /* CONFIG_TCPC_LOW_POWER_MODE */
-
-	int (*set_watchdog)(struct tcpc_device *tcpc, bool en);
-
-#if CONFIG_TCPC_INTRST_EN
-	int (*set_intrst)(struct tcpc_device *tcpc, bool en);
-#endif /* CONFIG_TCPC_INTRST_EN */
 
 #if CONFIG_TYPEC_CAP_AUTO_DISCHARGE
 #if CONFIG_TCPC_AUTO_DISCHARGE_IC
@@ -306,12 +278,6 @@ struct tcpc_device {
 	struct wakeup_source *attach_wake_lock;
 	struct wakeup_source *detach_wake_lock;
 
-	/* time test */
-#if PD_DYNAMIC_SENDER_RESPONSE
-	u64 t[2];
-	u64 tx_time_diff;
-#endif /* PD_DYNAMIC_SENDER_RESPONSE */
-
 	struct tcpc_timer tcpc_timer[PD_TIMER_NR];
 
 	uint32_t typec_lpm_tout;
@@ -349,15 +315,8 @@ struct tcpc_device {
 	bool typec_drp_try_timeout;
 	bool typec_lpm;
 	bool typec_power_ctrl;
-	bool typec_watchdog;
-	bool typec_reach_vsafe0v;
-	bool typec_is_attached_src;
 
 	int typec_usb_sink_curr;
-
-#if CONFIG_TYPEC_CAP_CUSTOM_HV
-	bool typec_during_custom_hv;
-#endif	/* CONFIG_TYPEC_CAP_CUSTOM_HV */
 
 #if CONFIG_TYPEC_CAP_ROLE_SWAP
 	uint8_t typec_during_role_swap;
@@ -379,17 +338,15 @@ struct tcpc_device {
 	bool typec_ext_discharge;
 #endif	/* CONFIG_TCPC_EXT_DISCHARGE */
 
-#if CONFIG_TCPC_VCONN_SUPPLY_MODE
 	uint8_t tcpc_vconn_supply;
-#endif	/* CONFIG_TCPC_VCONN_SUPPLY_MODE */
-
-#if CONFIG_TCPC_SOURCE_VCONN
 	bool tcpc_source_vconn;
-#endif	/* CONFIG_TCPC_SOURCE_VCONN */
 
 	uint32_t tcpc_flags;
 
 #if IS_ENABLED(CONFIG_USB_POWER_DELIVERY)
+	u64 io_time_start;
+	u64 io_time_diff;
+
 	/* Event */
 	uint8_t pd_event_count;
 	uint8_t pd_event_head_index;
@@ -406,6 +363,8 @@ struct tcpc_device {
 
 	struct pd_msg pd_msg_buffer[PD_MSG_BUF_SIZE];
 	struct pd_event pd_event_ring_buffer[PD_EVENT_BUF_SIZE];
+
+	struct pd_msg *curr_pd_msg;
 
 	uint8_t tcp_event_count;
 	uint8_t tcp_event_head_index;
@@ -424,7 +383,7 @@ struct tcpc_device {
 #if CONFIG_USB_PD_DIRECT_CHARGE
 	bool pd_during_direct_charge;
 #endif	/* CONFIG_USB_PD_DIRECT_CHARGE */
-
+	bool pd_exit_attached_snk_via_cc;
 #if CONFIG_USB_PD_RETRY_CRC_DISCARD
 	bool pd_discard_pending;
 #endif	/* CONFIG_USB_PD_RETRY_CRC_DISCARD */
@@ -452,19 +411,32 @@ struct tcpc_device {
 	u64 tx_jiffies;
 	u64 tx_jiffies_max;
 	struct delayed_work tx_pending_work;
+	struct mutex rxbuf_lock;
 #endif /* CONFIG_USB_POWER_DELIVERY */
 	u8 vbus_level:2;
 	bool vbus_safe0v;
 	bool vbus_present;
-	u8 pd_inited_flag:1; /* MTK Only */
+	u8 pd_inited_flag:1;
 
-	/* TypeC Shield Protection */
-	enum tcpc_fod_status typec_fod;
+	int sink_vbus_mv;
+	int sink_vbus_ma;
+	uint8_t sink_vbus_type;
+
 	int bootmode;
 #if CONFIG_CABLE_TYPE_DETECTION
 	enum tcpc_cable_type typec_cable_type;
 #endif /* CONFIG_CABLE_TYPE_DETECTION */
+
+	/* TypeC Shield Protection */
+#if CONFIG_WATER_DETECTION
+	bool wd_in_kpoc;
+#endif /* CONFIG_WATER_DETECTION */
+	enum tcpc_fod_status typec_fod;
 	bool typec_otp;
+	bool typec_vbus_to_cc_en;
+	bool cc_hidet_en;
+	int cc_hi;
+	bool screen_and_audio_off;
 };
 
 #define to_tcpc_device(obj) container_of(obj, struct tcpc_device, dev)
@@ -473,7 +445,7 @@ struct tcpc_device {
 static inline uint8_t pd_get_rev(struct pd_port *pd_port, uint8_t sop_type)
 {
 	uint8_t pd_rev = PD_REV20;
-#if CONFIG_USB_PD_REV30_SYNC_SPEC_REV
+#if CONFIG_USB_PD_REV30
 	struct pe_data *pe_data = &pd_port->pe_data;
 	struct tcpc_device *tcpc = pd_port->tcpc;
 
@@ -485,7 +457,7 @@ static inline uint8_t pd_get_rev(struct pd_port *pd_port, uint8_t sop_type)
 		else if (tcpc->tcpc_flags & TCPC_FLAGS_PD_REV30)
 			pd_rev = PD_REV30;
 	}
-#endif	/* CONFIG_USB_PD_REV30_SYNC_SPEC_REV */
+#endif	/* CONFIG_USB_PD_REV30 */
 
 	return pd_rev;
 }
@@ -521,13 +493,6 @@ static inline bool pd_check_rev30(struct pd_port *pd_port)
 	RT_DBG_INFO(CONFIG_TCPC_DBG_PRESTR "TYPEC:" format, ##args)
 #else
 #define TYPEC_INFO(format, args...)
-#endif /* TYPEC_INFO_ENABLE */
-
-#if TYPEC_INFO2_ENABLE
-#define TYPEC_INFO2(format, args...)	\
-	RT_DBG_INFO(CONFIG_TCPC_DBG_PRESTR "TYPEC:" format, ##args)
-#else
-#define TYPEC_INFO2(format, args...)
 #endif /* TYPEC_INFO_ENABLE */
 
 #if TCPC_INFO_ENABLE
@@ -569,14 +534,14 @@ static inline bool pd_check_rev30(struct pd_port *pd_port)
 	RT_DBG_INFO(CONFIG_TCPC_DBG_PRESTR "DPM:" format, ##args)
 #else
 #define DPM_INFO(format, args...)
-#endif /* DPM_DBG_INFO */
+#endif /* DPM_INFO_ENABLE */
 
 #if DPM_INFO2_ENABLE
 #define DPM_INFO2(format, args...)	\
 	RT_DBG_INFO(CONFIG_TCPC_DBG_PRESTR "DPM:" format, ##args)
 #else
 #define DPM_INFO2(format, args...)
-#endif /* DPM_DBG_INFO */
+#endif /* DPM_INFO2_ENABLE */
 
 #if DPM_DBG_ENABLE
 #define DPM_DBG(format, args...)	\
@@ -633,13 +598,6 @@ static inline bool pd_check_rev30(struct pd_port *pd_port)
 #else
 #define DP_DBG(format, args...)
 #endif /* DP_DBG_ENABLE */
-
-#if UVDM_INFO_ENABLE
-#define UVDM_INFO(format, args...)	\
-	RT_DBG_INFO(CONFIG_TCPC_DBG_PRESTR "UVDM:" format, ##args)
-#else
-#define UVDM_INFO(format, args...)
-#endif
 
 #if TCPM_DBG_ENABLE
 #define TCPM_DBG(format, args...)	\

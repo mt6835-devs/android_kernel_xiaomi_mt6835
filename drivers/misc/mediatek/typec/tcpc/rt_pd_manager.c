@@ -10,13 +10,21 @@
 #include <linux/power_supply.h>
 #include <linux/usb/typec.h>
 #include <linux/usb/typec_mux.h>
+#include <linux/usb/typec_dp.h>
+#include "charger_class.h"
 
 #include "inc/tcpci_typec.h"
-#if IS_ENABLED(CONFIG_MTK_CHARGER)
-#include <charger_class.h>
-#endif /* CONFIG_MTK_CHARGER */
 
 #define RT_PD_MANAGER_VERSION	"1.0.11"
+extern int charger_dev_enable_hz(struct charger_device *charger_dev, bool en);
+
+static bool dbg_log_en;
+module_param(dbg_log_en, bool, 0644);
+#define mt_dbg(dev, fmt, ...) \
+	do { \
+		if (dbg_log_en) \
+			dev_info(dev, "%s " fmt, __func__, ##__VA_ARGS__); \
+	} while(0)
 
 #define GKI
 
@@ -57,9 +65,6 @@ struct rpmd_notifier_block {
 
 struct rt_pd_manager_data {
 	struct device *dev;
-#if IS_ENABLED(CONFIG_MTK_CHARGER)
-	struct charger_device *chg_dev;
-#endif /* CONFIG_MTK_CHARGER */	
 	u32 nr_port;
 	struct tcpc_device **tcpc;
 	uint8_t *role_def;
@@ -71,10 +76,14 @@ struct rt_pd_manager_data {
 #ifndef GKI
 	struct typec_mux **mux;
 #endif /* GKI */
-	bool *en_wd0;
 	struct rpmd_notifier_block *pd_nb;
+	struct delayed_work upm_power_work;
+	struct charger_device *chg_dev;
+	struct charger_device *dvchg_dev;
+
 };
 
+int upm_power_pd_mode_hiz(struct rt_pd_manager_data *rpmd, bool en);
 static int pd_tcp_notifier_call(struct notifier_block *nb,
 				unsigned long event, void *data)
 {
@@ -86,34 +95,69 @@ static int pd_tcp_notifier_call(struct notifier_block *nb,
 	uint8_t old_state = TYPEC_UNATTACHED, new_state = TYPEC_UNATTACHED;
 	enum typec_pwr_opmode opmode = TYPEC_PWR_MODE_USB;
 #ifndef GKI
-	uint16_t pd_revision = 0x0300;
+	uint16_t pd_revision = 0x0316;
 #endif /* GKI */
 	uint32_t partner_vdos[VDO_MAX_NR];
-	struct typec_mux_state state = {.mode = event, .data = noti};
+	struct typec_displayport_data dp_data = {.status = 0, .conf = 0};
+	struct typec_mux_state state = {.mode = 0, .data = &dp_data};
+	union charger_propval val1;
+	static bool is_otg = false;
+        bool is_charging_done = false;
+	mt_dbg(rpmd->dev, "event = %lu, idx = %d ++\n", event, idx);
 
-	dev_info(rpmd->dev, "%s event = %lu, idx = %d\n", __func__, event, idx);
+        if (IS_ERR_OR_NULL(rpmd->dvchg_dev)) {
+                rpmd->dvchg_dev = get_charger_by_name("primary_dvchg");
+                dev_err(rpmd->dev, "%s get chg dev fail\n", __func__);
+        }
 
 	switch (event) {
+	case TCP_NOTIFY_VBUS_SHORT_CC:
+		if (noti->vsc_status.short_status)
+			dev_info(rpmd->dev,
+				 "%s enter short status, short_cc = %s\n",
+				 __func__, noti->vsc_status.short_cc ==
+				 TCPC_POLARITY_CC1 ? "CC1" : "CC2");
+		else
+			dev_info(rpmd->dev, "%s exit short status\n", __func__);
+		break;
 	case TCP_NOTIFY_SINK_VBUS:
 		dev_info(rpmd->dev, "%s sink vbus %dmV %dmA type(0x%02X)\n",
 				    __func__, noti->vbus_state.mv,
 				    noti->vbus_state.ma, noti->vbus_state.type);
+                if(noti->vbus_state.ma == 0 && ( is_otg == false )) {
+                	charger_dev_is_charging_done(rpmd->chg_dev, &is_charging_done);
+			dev_info(rpmd->dev, "%s is_charging_done: %s\n", __func__, is_charging_done ?"true" :"false");
+			if(!is_charging_done) {
+				dev_info(rpmd->dev, "%s set hiz\n", __func__);
+				charger_dev_enable(rpmd->dvchg_dev, false);
+				val1.intval = true;
+				charger_dev_set_property(rpmd->chg_dev, CHARGER_PROP_ERP_FORCE_HIZ, &val1);
+				upm_power_pd_mode_hiz(rpmd, true);
+			}
+                } else {
+                        dev_info(rpmd->dev, "%s cancel hiz\n", __func__);
+                        val1.intval = false;
+                        charger_dev_set_property(rpmd->chg_dev, CHARGER_PROP_ERP_FORCE_HIZ, &val1);
+			upm_power_pd_mode_hiz(rpmd, false);
+                        charger_dev_set_mivr(rpmd->chg_dev, 4600000);
+                        charger_dev_enable_hz(rpmd->chg_dev, 0);
+                }
 		break;
 	case TCP_NOTIFY_SOURCE_VBUS:
 		dev_info(rpmd->dev, "%s source vbus %dmV %dmA type(0x%02X)\n",
 				    __func__, noti->vbus_state.mv,
 				    noti->vbus_state.ma, noti->vbus_state.type);
-		if(noti->vbus_state.mv == 0)
-			charger_dev_enable_otg(rpmd->chg_dev, false);
-			/*charger_dev_enable_discharge(rpmd->chg_dev, false);*/
-		else
-			charger_dev_enable_otg(rpmd->chg_dev, true);
-			/*charger_dev_enable_discharge(rpmd->chg_dev, true);*/
+		val1.intval = false;
+                charger_dev_set_property(rpmd->chg_dev, CHARGER_PROP_ERP_FORCE_HIZ, &val1);
+		cancel_delayed_work(&rpmd->upm_power_work);
+		dev_info(rpmd->dev, "%s cancel hiz\n", __func__);
+		upm_power_pd_mode_hiz(rpmd, false);
+		charger_dev_set_mivr(rpmd->chg_dev, 4600000);
+		charger_dev_enable_hz(rpmd->chg_dev, 0);
 		break;
 	case TCP_NOTIFY_TYPEC_STATE:
 		old_state = noti->typec_state.old_state;
 		new_state = noti->typec_state.new_state;
-
 #ifdef GKI
 		typec_mux_set(rpmd->typec_port[idx]->mux, &state);
 #else
@@ -132,6 +176,7 @@ static int pd_tcp_notifier_call(struct notifier_block *nb,
 			 * start charger type detection,
 			 * and enable device connection
 			 */
+			is_otg = false;
 
 			typec_set_data_role(rpmd->typec_port[idx],
 					    TYPEC_DEVICE);
@@ -155,6 +200,7 @@ static int pd_tcp_notifier_call(struct notifier_block *nb,
 			 * report charger plug-out,
 			 * and disable device connection
 			 */
+			is_otg = false;
 		} else if (old_state == TYPEC_UNATTACHED &&
 			   (new_state == TYPEC_ATTACHED_SRC ||
 			    new_state == TYPEC_ATTACHED_DEBUG)) {
@@ -162,6 +208,7 @@ static int pd_tcp_notifier_call(struct notifier_block *nb,
 				 "%s OTG plug in, polarity = %d\n",
 				 __func__, noti->typec_state.polarity);
 			/* enable host connection */
+			is_otg = true;
 
 			typec_set_data_role(rpmd->typec_port[idx], TYPEC_HOST);
 			typec_set_pwr_role(rpmd->typec_port[idx], TYPEC_SOURCE);
@@ -189,6 +236,7 @@ static int pd_tcp_notifier_call(struct notifier_block *nb,
 			    old_state == TYPEC_ATTACHED_DEBUG) &&
 			    new_state == TYPEC_UNATTACHED) {
 			dev_info(rpmd->dev, "%s OTG plug out\n", __func__);
+			is_otg = false;
 			/* disable host connection */
 		} else if (old_state == TYPEC_UNATTACHED &&
 			   new_state == TYPEC_ATTACHED_AUDIO) {
@@ -225,6 +273,7 @@ static int pd_tcp_notifier_call(struct notifier_block *nb,
 			/* set typec switch orientation */
 			typec_set_orientation(rpmd->typec_port[idx],
 					      TYPEC_ORIENTATION_NONE);
+			is_otg = false;
 		} else if (!rpmd->partner[idx]) {
 			memset(&rpmd->partner_identity[idx], 0,
 			       sizeof(rpmd->partner_identity[idx]));
@@ -255,6 +304,22 @@ static int pd_tcp_notifier_call(struct notifier_block *nb,
 					   __func__, ret);
 			}
 		}
+
+		if ((old_state != TYPEC_UNATTACHED) && (new_state == TYPEC_UNATTACHED)){
+			if(rpmd->tcpc[idx]->screen_and_audio_off == true){
+				dev_info(rpmd->dev, "%s set SNK while tcpc plugout with screen and audio off\n", __func__);
+				tcpm_typec_change_role_postpone(rpmd->tcpc[idx], TYPEC_ROLE_SNK, true);
+			}else{
+				dev_info(rpmd->dev, "%s set TRY_SNK while tcpc plugout with screen and audio on\n", __func__);
+				tcpm_typec_change_role_postpone(rpmd->tcpc[idx], TYPEC_ROLE_TRY_SNK, true);
+			}
+			/* disabe HIZ */
+			cancel_delayed_work(&rpmd->upm_power_work);
+			dev_info(rpmd->dev, "%s cancel hiz\n", __func__);
+			upm_power_pd_mode_hiz(rpmd, false);
+			charger_dev_set_mivr(rpmd->chg_dev, 4600000);
+			charger_dev_enable_hz(rpmd->chg_dev, 0);
+		}
 		break;
 	case TCP_NOTIFY_PR_SWAP:
 		dev_info(rpmd->dev, "%s power role swap, new role = %d\n",
@@ -262,6 +327,7 @@ static int pd_tcp_notifier_call(struct notifier_block *nb,
 		if (noti->swap_state.new_role == PD_ROLE_SINK) {
 			dev_info(rpmd->dev, "%s swap power role to sink\n",
 					    __func__);
+			is_otg = false;
 			/*
 			 * report charger plug-in without charger type detection
 			 * to not interfering with USB2.0 communication
@@ -314,6 +380,9 @@ static int pd_tcp_notifier_call(struct notifier_block *nb,
 			typec_set_vconn_role(rpmd->typec_port[idx], TYPEC_SINK);
 		}
 		break;
+	case TCP_NOTIFY_PD_MODE:
+		typec_set_pwr_opmode(rpmd->typec_port[idx], TYPEC_PWR_MODE_PD);
+		break;
 	case TCP_NOTIFY_PD_STATE:
 		dev_info(rpmd->dev, "%s pd state = %d\n",
 				    __func__, noti->pd_state.connected);
@@ -327,8 +396,6 @@ static int pd_tcp_notifier_call(struct notifier_block *nb,
 		case PD_CONNECT_PE_READY_SNK_APDO:
 		case PD_CONNECT_PE_READY_SRC:
 		case PD_CONNECT_PE_READY_SRC_PD30:
-			typec_set_pwr_opmode(rpmd->typec_port[idx],
-					     TYPEC_PWR_MODE_PD);
 			if (!rpmd->partner[idx])
 				break;
 #ifndef GKI
@@ -337,7 +404,7 @@ static int pd_tcp_notifier_call(struct notifier_block *nb,
 			typec_partner_set_pd_revision(rpmd->partner[idx],
 						      pd_revision);
 			typec_partner_set_svdm_version(rpmd->partner[idx],
-						       pd_revision == 0x0300 ?
+						       pd_revision >= 0x0300 ?
 						       SVDM_VER_2_0 :
 						       SVDM_VER_1_0);
 #endif /* GKI */
@@ -356,13 +423,17 @@ static int pd_tcp_notifier_call(struct notifier_block *nb,
 		};
 		break;
 	case TCP_NOTIFY_CABLE_TYPE:
-		dev_info(rpmd->dev, "%s cable type = %d\n",
-				    __func__, noti->cable_type.type);
+		dev_dbg(rpmd->dev, "%s cable type = %d\n",
+				   __func__, noti->cable_type.type);
 		break;
 	case TCP_NOTIFY_AMA_DP_HPD_STATE:
 		dev_info(rpmd->dev, "%s irq = %u, state = %u\n",
 				    __func__, noti->ama_dp_hpd_state.irq,
 				    noti->ama_dp_hpd_state.state);
+		if (noti->ama_dp_hpd_state.irq)
+			dp_data.status |= DP_STATUS_IRQ_HPD;
+		if (noti->ama_dp_hpd_state.state)
+			dp_data.status |= DP_STATUS_HPD_STATE;
 #ifdef GKI
 		typec_mux_set(rpmd->typec_port[idx]->mux, &state);
 #else
@@ -378,6 +449,7 @@ static int pd_tcp_notifier_call(struct notifier_block *nb,
 				    noti->ama_dp_state.polarity);
 		dev_info(rpmd->dev, "%s active = %u\n",
 				    __func__, noti->ama_dp_state.active);
+		dp_data.conf = noti->ama_dp_state.pin_assignment;
 #ifdef GKI
 		typec_mux_set(rpmd->typec_port[idx]->mux, &state);
 #else
@@ -385,12 +457,17 @@ static int pd_tcp_notifier_call(struct notifier_block *nb,
 #endif /* GKI */
 		break;
 	case TCP_NOTIFY_WD0_STATE:
-		if (!rpmd->en_wd0[idx])
-			break;
 		tcpm_typec_change_role_postpone(rpmd->tcpc[idx],
 						noti->wd0_state.wd0 ?
 						rpmd->role_def[idx] :
 						TYPEC_ROLE_SNK, true);
+		break;
+	case TCP_NOTIFY_PS_CHANGE:
+		dev_dbg(rpmd->dev, "%s vbus_level = %d\n",
+				   __func__, noti->vbus_level);
+		break;
+	case TCP_NOTIFY_CC_HI:
+		dev_info(rpmd->dev, "%s cc_hi = %d\n", __func__, noti->cc_hi);
 		break;
 	default:
 		break;
@@ -583,6 +660,30 @@ static int tcpc_typec_port_type_set(struct typec_port *port,
 	return tcpm_typec_role_swap(rpmd->tcpc[idx]);
 }
 
+int upm_power_pd_mode_hiz(struct rt_pd_manager_data *rpmd, bool en)
+{
+	if (IS_ERR_OR_NULL(rpmd->chg_dev))
+		rpmd->chg_dev = get_charger_by_name("primary_chg");
+	cancel_delayed_work(&rpmd->upm_power_work);
+	if (en) {
+		pr_info("upm7610: enter charger_dev_enable_hz\n");
+		charger_dev_set_mivr(rpmd->chg_dev, 12000000);
+		charger_dev_enable_hz(rpmd->chg_dev, 1);
+		schedule_delayed_work(
+				&rpmd->upm_power_work, msecs_to_jiffies(5000));
+	}
+	return 0;
+}
+static void upm_power_delay_work(struct work_struct *work)
+{
+	struct rt_pd_manager_data *rpmd = container_of(work, struct rt_pd_manager_data,
+					       upm_power_work.work);
+	pr_info("upm7610: exit charger_dev_enable_hz\n");
+	charger_dev_set_mivr(rpmd->chg_dev, 4600000);
+	charger_dev_enable_hz(rpmd->chg_dev, 0);
+	return;
+}
+
 static const struct typec_operations tcpc_typec_ops = {
 	.try_role = tcpc_typec_try_role,
 	.dr_set = tcpc_typec_dr_set,
@@ -598,7 +699,7 @@ static int typec_port_init(struct rt_pd_manager_data *rpmd, int idx)
 	rpmd->typec_caps[idx].type = TYPEC_PORT_DRP;
 	rpmd->typec_caps[idx].data = TYPEC_PORT_DRD;
 	rpmd->typec_caps[idx].revision = 0x0120;
-	rpmd->typec_caps[idx].pd_revision = 0x0300;
+	rpmd->typec_caps[idx].pd_revision = 0x0316;
 	rpmd->typec_caps[idx].svdm_version = SVDM_VER_2_0;
 	switch (rpmd->role_def[idx]) {
 	case TYPEC_ROLE_SRC:
@@ -627,6 +728,12 @@ static int typec_port_init(struct rt_pd_manager_data *rpmd, int idx)
 				      __func__, ret);
 		goto out;
 	}
+
+        rpmd->dvchg_dev = get_charger_by_name("primary_dvchg");
+        if (!rpmd->dvchg_dev) {
+                dev_err(rpmd->dev, "%s get chg dev fail\n", __func__);
+        }
+
 	rpmd->partner_desc[idx].identity = &rpmd->partner_identity[idx];
 #ifndef GKI
 	rpmd->mux[idx] = typec_mux_get(rpmd->tcpc[idx]->dev.parent, NULL);
@@ -637,6 +744,11 @@ static int typec_port_init(struct rt_pd_manager_data *rpmd, int idx)
 		goto out;
 	}
 #endif /* GKI */
+	rpmd->chg_dev = get_charger_by_name("primary_chg");
+        if (!rpmd->chg_dev) {
+                dev_err(rpmd->dev, "%s get chg dev fail\n", __func__);
+        }
+        INIT_DELAYED_WORK(&rpmd->upm_power_work, upm_power_delay_work);
 out:
 	return ret;
 }
@@ -682,18 +794,9 @@ static int rt_pd_manager_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	rpmd->dev = &pdev->dev;
-
-#if IS_ENABLED(CONFIG_MTK_CHARGER)
-	rpmd->chg_dev = get_charger_by_name("primary_chg");
-	if (!rpmd->chg_dev) {
-		dev_notice(rpmd->dev, "%s get chg dev fail\n", __func__);
-		ret = -ENODEV;
-		goto err_get_chg_dev;
-	}
-#endif /* CONFIG_MTK_CHARGER */
-	ret = of_property_read_u32(np, "nr_port", &rpmd->nr_port);
+	ret = of_property_read_u32(np, "nr-port", &rpmd->nr_port);
 	if (ret < 0) {
-		dev_notice(rpmd->dev, "%s read nr_port property fail(%d)\n",
+		dev_notice(rpmd->dev, "%s read nr-port property fail(%d)\n",
 				      __func__, ret);
 		rpmd->nr_port = 1;
 	}
@@ -707,7 +810,6 @@ static int rt_pd_manager_probe(struct platform_device *pdev)
 #ifndef GKI
 	RPMD_DEVM_KCALLOC(mux);
 #endif /* GKI */
-	RPMD_DEVM_KCALLOC(en_wd0);
 	RPMD_DEVM_KCALLOC(pd_nb);
 	if (!rpmd->tcpc || !rpmd->role_def || !rpmd->typec_caps ||
 	    !rpmd->typec_port || !rpmd->partner || !rpmd->partner_desc ||
@@ -715,7 +817,7 @@ static int rt_pd_manager_probe(struct platform_device *pdev)
 #ifndef GKI
 	    !rpmd->mux ||
 #endif /* GKI */
-	    !rpmd->en_wd0 || !rpmd->pd_nb)
+		!rpmd->pd_nb)
 		return -ENOMEM;
 	platform_set_drvdata(pdev, rpmd);
 
@@ -742,13 +844,6 @@ static int rt_pd_manager_probe(struct platform_device *pdev)
 			goto out;
 		}
 
-		ret = snprintf(name, sizeof(name), "en_wd0_port%d", i);
-		if (ret >= sizeof(name))
-			dev_notice(rpmd->dev,
-				   "%s en_wd0 name is truncated\n", __func__);
-
-		rpmd->en_wd0[i] = of_property_read_bool(np, name);
-
 		rpmd->pd_nb[i].nb.notifier_call = pd_tcp_notifier_call;
 		rpmd->pd_nb[i].rpmd = rpmd;
 		ret = register_tcp_dev_notifier(rpmd->tcpc[i],
@@ -766,9 +861,7 @@ static int rt_pd_manager_probe(struct platform_device *pdev)
 	return 0;
 out:
 	rt_pd_manager_remove_helper(rpmd);
-#if IS_ENABLED(CONFIG_MTK_CHARGER)	
-err_get_chg_dev:
-#endif /* CONFIG_MTK_CHARGER */
+
 	return ret;
 }
 

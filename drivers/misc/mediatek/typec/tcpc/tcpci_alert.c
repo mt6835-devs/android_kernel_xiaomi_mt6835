@@ -5,6 +5,8 @@
 
 #include <linux/sched/clock.h>
 
+#include "inc/pd_process_evt.h"
+#include "inc/pd_policy_engine.h"
 #include "inc/tcpci_typec.h"
 #if IS_ENABLED(CONFIG_USB_POWER_DELIVERY)
 #include "inc/tcpci_event.h"
@@ -32,23 +34,9 @@ static inline int tcpci_alert_vsafe0v(struct tcpc_device *tcpc)
 	return 0;
 }
 
-static inline void tcpci_vbus_level_init_v10(
-	struct tcpc_device *tcpc, uint16_t power_status)
+void tcpci_vbus_level_refresh(struct tcpc_device *tcpc)
 {
 	mutex_lock(&tcpc->access_lock);
-	tcpc->vbus_level = power_status & TCPC_REG_POWER_STATUS_VBUS_PRES ?
-			   TCPC_VBUS_VALID : TCPC_VBUS_INVALID;
-	if (power_status & TCPC_REG_POWER_STATUS_EXT_VSAFE0V) {
-		if (tcpc->vbus_level == TCPC_VBUS_INVALID)
-			tcpc->vbus_level = TCPC_VBUS_SAFE0V;
-		else
-			TCPC_INFO("ps_confused: 0x%04x\n", power_status);
-	}
-	mutex_unlock(&tcpc->access_lock);
-}
-
-static void __tcpci_vbus_level_refresh(struct tcpc_device *tcpc)
-{
 	tcpc->vbus_level = tcpc->vbus_present ? TCPC_VBUS_VALID :
 						TCPC_VBUS_INVALID;
 	if (tcpc->vbus_safe0v) {
@@ -57,25 +45,6 @@ static void __tcpci_vbus_level_refresh(struct tcpc_device *tcpc)
 		else
 			TCPC_INFO("ps_confused: %d\n", tcpc->vbus_level);
 	}
-}
-
-static inline void tcpci_vbus_level_refresh(struct tcpc_device *tcpc)
-{
-	mutex_lock(&tcpc->access_lock);
-	__tcpci_vbus_level_refresh(tcpc);
-	mutex_unlock(&tcpc->access_lock);
-}
-
-void tcpci_vbus_level_init(struct tcpc_device *tcpc, uint16_t power_status)
-{
-	if (tcpc->tcpc_flags & TCPC_FLAGS_ALERT_V10) {
-		tcpci_vbus_level_init_v10(tcpc, power_status);
-		return;
-	}
-
-	mutex_lock(&tcpc->access_lock);
-	tcpc->vbus_present = !!(power_status & TCPC_REG_POWER_STATUS_VBUS_PRES);
-	__tcpci_vbus_level_refresh(tcpc);
 	mutex_unlock(&tcpc->access_lock);
 }
 
@@ -106,9 +75,8 @@ static int tcpci_vbus_level_changed(struct tcpc_device *tcpc)
 static int tcpci_alert_power_status_changed(struct tcpc_device *tcpc)
 {
 	int rv = 0;
-	uint16_t power_status = 0;
 
-	rv = tcpci_get_power_status(tcpc, &power_status);
+	rv = tcpci_get_power_status(tcpc);
 	if (rv < 0)
 		return rv;
 
@@ -129,11 +97,9 @@ static int tcpci_alert_tx_success(struct tcpc_device *tcpc)
 	};
 
 	mutex_lock(&tcpc->access_lock);
-#if PD_DYNAMIC_SENDER_RESPONSE
-	tcpc->t[1] = local_clock();
-	tcpc->tx_time_diff = (tcpc->t[1] - tcpc->t[0]) / NSEC_PER_USEC;
-	pd_dbg_info("%s, diff = %d\n", __func__, tcpc->tx_time_diff);
-#endif /* PD_DYNAMIC_SENDER_RESPONSE */
+	tcpc->io_time_diff = (local_clock() - tcpc->io_time_start) /
+			      NSEC_PER_USEC;
+	TCPC_DBG("%s io_time_diff = %lluus\n", __func__, tcpc->io_time_diff);
 	tx_state = tcpc->pd_transmit_state;
 	tcpc->pd_transmit_state = PD_TX_STATE_GOOD_CRC;
 	mutex_unlock(&tcpc->access_lock);
@@ -143,7 +109,6 @@ static int tcpci_alert_tx_success(struct tcpc_device *tcpc)
 	else
 		pd_put_event(tcpc, &evt, false);
 
-	pd_dbg_info("DBG: %s\n", __func__);
 	return 0;
 }
 
@@ -152,9 +117,7 @@ static int tcpci_alert_tx_failed(struct tcpc_device *tcpc)
 	uint8_t tx_state = PD_TX_STATE_GOOD_CRC;
 
 	mutex_lock(&tcpc->access_lock);
-#if PD_DYNAMIC_SENDER_RESPONSE
-	tcpc->tx_time_diff = 0;
-#endif
+	tcpc->io_time_diff = 0;
 	tx_state = tcpc->pd_transmit_state;
 	tcpc->pd_transmit_state = PD_TX_STATE_NO_GOOD_CRC;
 	mutex_unlock(&tcpc->access_lock);
@@ -176,9 +139,7 @@ static int tcpci_alert_tx_discard(struct tcpc_device *tcpc)
 	TCPC_INFO("Discard\n");
 
 	mutex_lock(&tcpc->access_lock);
-#if PD_DYNAMIC_SENDER_RESPONSE
-	tcpc->tx_time_diff = 0;
-#endif
+	tcpc->io_time_diff = 0;
 	tx_state = tcpc->pd_transmit_state;
 	tcpc->pd_transmit_state = PD_TX_STATE_DISCARD;
 	mutex_unlock(&tcpc->access_lock);
@@ -188,7 +149,9 @@ static int tcpci_alert_tx_discard(struct tcpc_device *tcpc)
 	else {
 		if (retry_crc_discard) {
 #if CONFIG_USB_PD_RETRY_CRC_DISCARD
+			mutex_lock(&tcpc->access_lock);
 			tcpc->pd_discard_pending = true;
+			mutex_unlock(&tcpc->access_lock);
 			tcpc_enable_timer(tcpc, PD_TIMER_DISCARD);
 #else
 			TCPC_ERR("RETRY_CRC_DISCARD\n");
@@ -201,47 +164,90 @@ static int tcpci_alert_tx_discard(struct tcpc_device *tcpc)
 	return 0;
 }
 
-static int tcpci_alert_recv_msg(struct tcpc_device *tcpc)
+static void tcpci_alert_recv_msg(struct tcpc_device *tcpc)
 {
 	int rv = 0;
 	struct pd_msg *pd_msg = NULL;
-	enum tcpm_transmit_type type = TCPC_TX_SOP;
-	struct pd_port *pd_port = &tcpc->pd_port;
-	bool locked = false;
-        uint32_t chip_id = 0;
-        rv = tcpci_get_chip_id(tcpc, &chip_id);
-        if (!rv && (SC2150A_DID == chip_id) && 
-                                        tcpc->pd_bist_mode == PD_BIST_MODE_DISABLE) {
-                tcpci_set_rx_enable(tcpc, PD_RX_CAP_PE_STARTUP);
-        }
+	struct pd_port *pd_port = NULL;
+	uint32_t alert_status = 0, alert_mask = 0;
+
+	tcpc->curr_pd_msg = NULL;
+	pd_port = &tcpc->pd_port;
 
 	pd_msg = pd_alloc_msg(tcpc);
-	if (pd_msg == NULL) {
-		rv = -ENOMEM;
-		goto out;
-	}
+	if (pd_msg == NULL)
+		return;
 
-	rv = tcpci_get_message(tcpc, pd_msg->payload, &pd_msg->msg_hdr, &type);
+	mutex_lock(&pd_port->upm_rxbuf_lock);
+	rv = tcpci_get_message(tcpc, pd_msg->payload, &pd_msg->msg_hdr,
+			       &pd_msg->frame_type);
 	if (rv < 0 || pd_msg->msg_hdr == 0) {
 		TCPC_INFO("recv_msg failed: %d\n", rv);
 		pd_free_msg(tcpc, pd_msg);
 		goto out;
 	}
-        if (!rv && (SC2150A_DID == chip_id) && 
-                                        tcpc->pd_bist_mode == PD_BIST_MODE_DISABLE) {
-                tcpci_set_rx_enable(tcpc, tcpc->pd_port.rx_cap);
-        }
 
-	pd_msg->frame_type = type;
-	mutex_lock(&pd_port->rxbuf_lock);
-	locked = true;
 	pd_put_pd_msg_event(tcpc, pd_msg);
-out:
-	tcpci_alert_status_clear(tcpc, TCPC_REG_ALERT_RX_MASK);
-	if (locked)
-		mutex_unlock(&pd_port->rxbuf_lock);
+	//tcpc->curr_pd_msg = pd_msg;
 
-	return rv;
+	tcpci_alert_status_clear(tcpc, TCPC_REG_ALERT_RX_STATUS);
+	mutex_unlock(&pd_port->upm_rxbuf_lock);
+
+/* add quick read another rx packet */
+	rv = tcpci_get_alert_status_and_mask(tcpc, &alert_status, &alert_mask);
+	if (rv < 0)
+		return;
+
+	TCPC_INFO("upm7610 read again, 20250601, Alert:0x%04x, Mask:0x%04x\n", alert_status, alert_mask);
+
+	alert_status &= alert_mask;
+	if (alert_status & TCPC_REG_ALERT_RX_STATUS) {
+		tcpc->curr_pd_msg = NULL;
+		mutex_lock(&pd_port->upm_rxbuf_lock);
+		rv = tcpci_get_message(tcpc, pd_msg->payload, &pd_msg->msg_hdr,
+			       &pd_msg->frame_type);
+		if (rv < 0 || pd_msg->msg_hdr == 0) {
+			TCPC_INFO("recv_msg failed: %d\n", rv);
+			pd_free_msg(tcpc, pd_msg);
+			goto out;
+		}
+
+		pd_put_pd_msg_event(tcpc, pd_msg);
+		//tcpc->curr_pd_msg = pd_msg;
+		/* add for 1-6-7 */
+		TCPC_INFO("upm7610 %s, msg_hdr=0x%x\n", __func__, pd_msg->msg_hdr);
+		if ((pd_msg->msg_hdr & 0xFF) == 0x86) { //ps_ready
+			if (pd_port->pe_state_curr == PE_SNK_SELECT_CAPABILITY) {
+				pd_port->pe_state_curr = PE_SNK_READY;
+				PE_TRANSIT_STATE(pd_port, PE_SNK_READY);
+				TCPC_INFO("upm7610 %s, pe_state_curr=%d\n", __func__, pd_port->pe_state_curr);
+
+			}
+		}
+		if ((pd_msg->msg_hdr & 0xFF) == 0x68) { //get_sink_cap
+			TCPC_INFO("upm7610 %s, pe_state_curr=%d\n", __func__, pd_port->pe_state_curr);
+			//if (pd_port->pe_state_curr == PE_SNK_SELECT_CAPABILITY) {
+			//	pd_port->pe_state_curr = PE_SNK_READY;
+				PE_TRANSIT_STATE(pd_port, PE_SNK_READY);
+				TCPC_INFO("upm7610 %s, pe_state_curr=%d\n", __func__, pd_port->pe_state_curr);
+			//}
+		}
+		/* 1-3-0 */
+	} else
+		return;
+
+/* add quick read another rx packet */
+out:
+	tcpci_alert_status_clear(tcpc, TCPC_REG_ALERT_RX_STATUS);
+	mutex_unlock(&pd_port->upm_rxbuf_lock);
+	return;
+}
+
+static int tcpci_alert_recv_msg_put_event(struct tcpc_device *tcpc)
+{
+	if (tcpc->curr_pd_msg)
+		pd_put_pd_msg_event(tcpc, tcpc->curr_pd_msg);
+	return 0;
 }
 
 static int tcpci_alert_rx_overflow(struct tcpc_device *tcpc)
@@ -276,23 +282,19 @@ static int tcpci_alert_fault(struct tcpc_device *tcpc)
 	return 0;
 }
 
-#if CONFIG_TYPEC_CAP_LPM_WAKEUP_WATCHDOG
 int tcpci_alert_wakeup(struct tcpc_device *tcpc)
 {
-	if (tcpc->tcpc_flags & TCPC_FLAGS_LPM_WAKEUP_WATCHDOG) {
-		TCPC_INFO("Wakeup\n");
-		if (tcpc->typec_lpm) {
-			if (tcpc->ops->set_low_power_mode)
-				tcpc->ops->set_low_power_mode(tcpc, false,
-							      TYPEC_CC_OPEN);
-			tcpc_enable_lpm_timer(tcpc, true);
-		}
+	TCPC_INFO("Wakeup\n");
+	if (tcpc->typec_lpm) {
+		if (tcpc->ops->set_low_power_mode)
+			tcpc->ops->set_low_power_mode(tcpc, false,
+						      TYPEC_CC_OPEN);
+		tcpc_enable_lpm_timer(tcpc, true);
 	}
 
 	return 0;
 }
 EXPORT_SYMBOL(tcpci_alert_wakeup);
-#endif /* CONFIG_TYPEC_CAP_LPM_WAKEUP_WATCHDOG */
 
 struct tcpci_alert_handler {
 	uint32_t bit_mask;
@@ -310,9 +312,7 @@ static const struct tcpci_alert_handler tcpci_alert_handlers[] = {
 	DECL_TCPCI_ALERT_HANDLER(4, tcpci_alert_tx_failed),
 	DECL_TCPCI_ALERT_HANDLER(5, tcpci_alert_tx_discard),
 	DECL_TCPCI_ALERT_HANDLER(6, tcpci_alert_tx_success),
-	DECL_TCPCI_ALERT_HANDLER(2, tcpci_alert_recv_msg),
-	DECL_TCPCI_ALERT_HANDLER(7, NULL),
-	DECL_TCPCI_ALERT_HANDLER(8, NULL),
+	DECL_TCPCI_ALERT_HANDLER(2, tcpci_alert_recv_msg_put_event),
 	DECL_TCPCI_ALERT_HANDLER(3, tcpci_alert_recv_hard_reset),
 	DECL_TCPCI_ALERT_HANDLER(10, tcpci_alert_rx_overflow),
 #endif /* CONFIG_USB_POWER_DELIVERY */
@@ -321,9 +321,7 @@ static const struct tcpci_alert_handler tcpci_alert_handlers[] = {
 	DECL_TCPCI_ALERT_HANDLER(0, tcpci_alert_cc_changed),
 	DECL_TCPCI_ALERT_HANDLER(1, tcpci_alert_power_status_changed),
 
-#if CONFIG_TYPEC_CAP_LPM_WAKEUP_WATCHDOG
 	DECL_TCPCI_ALERT_HANDLER(16, tcpci_alert_wakeup),
-#endif /* CONFIG_TYPEC_CAP_LPM_WAKEUP_WATCHDOG */
 };
 
 #if IS_ENABLED(CONFIG_USB_POWER_DELIVERY)
@@ -348,48 +346,55 @@ static inline bool tcpci_check_hard_reset_complete(
 }
 #endif	/* CONFIG_USB_POWER_DELIVERY */
 
-int tcpci_alert(struct tcpc_device *tcpc)
+int tcpci_alert(struct tcpc_device *tcpc, bool masked)
 {
 	int rv = 0, i = 0;
 	uint32_t alert_status = 0, alert_mask = 0;
 	const uint8_t typec_role = tcpc->typec_role,
 		      vbus_level = tcpc->vbus_level;
-	uint32_t chip_id = 0;
-	rv = tcpci_get_alert_status(tcpc, &alert_status);
-	if (rv < 0)
-		return rv;
 
-	rv = tcpci_get_alert_mask(tcpc, &alert_mask);
+#if IS_ENABLED(CONFIG_USB_POWER_DELIVERY)
+	mutex_lock(&tcpc->access_lock);
+	tcpc->io_time_start = local_clock();
+	mutex_unlock(&tcpc->access_lock);
+#endif	/* CONFIG_USB_POWER_DELIVERY */
+
+	rv = tcpci_get_alert_status_and_mask(tcpc, &alert_status, &alert_mask);
 	if (rv < 0)
 		return rv;
 
 	TCPC_INFO("Alert:0x%04x, Mask:0x%04x\n", alert_status, alert_mask);
 
-	rv = tcpci_get_chip_id(tcpc,&chip_id);
-	if (rv || SC2150A_DID != chip_id)
-		alert_status &= alert_mask;
+	alert_status &= alert_mask;
 
 	if (typec_role == TYPEC_ROLE_UNKNOWN ||
 		typec_role >= TYPEC_ROLE_NR) {
 		TYPEC_INFO("Wrong TypeC-Role: %d\n", typec_role);
-		tcpci_alert_status_clear(tcpc, alert_status);
-		return 0;
+		return tcpci_alert_status_clear(tcpc, alert_status);
 	}
 
 	/* mask all alert */
-	rv = tcpci_set_alert_mask(tcpc, 0);
-	if (rv < 0) {
-		tcpci_alert_status_clear(tcpc, alert_status);
-		return rv;
+	if (masked) {
+		rv = tcpci_set_alert_mask(tcpc, 0);
+		if (rv < 0)
+			return tcpci_alert_status_clear(tcpc, alert_status);
 	}
 
-	tcpci_alert_status_clear(tcpc, alert_status & ~TCPC_REG_ALERT_RX_MASK);
+#if IS_ENABLED(CONFIG_USB_POWER_DELIVERY)
+	if (alert_status & TCPC_REG_ALERT_RX_STATUS) {
+		mutex_lock(&tcpc->rxbuf_lock);
+		tcpci_alert_recv_msg(tcpc);
+	}
+#endif	/* CONFIG_USB_POWER_DELIVERY */
 
-	if ((tcpc->tcpc_flags & TCPC_FLAGS_ALERT_V10) &&
-	    (alert_status & TCPC_REG_ALERT_EXT_VBUS_80))
-		alert_status |= TCPC_REG_ALERT_POWER_STATUS;
+	tcpci_alert_status_clear(tcpc, alert_status);
 
 #if IS_ENABLED(CONFIG_USB_POWER_DELIVERY)
+	if (alert_status & TCPC_REG_ALERT_RX_STATUS) {
+		mutex_unlock(&tcpc->rxbuf_lock);
+		tcpc_event_thread_wake_up(tcpc);
+	}
+
 	if (tcpc->pd_transmit_state == PD_TX_STATE_WAIT_HARD_RESET) {
 		if (tcpci_check_hard_reset_complete(tcpc, &alert_status))
 			atomic_dec_if_positive(&tcpc->tx_pending);
@@ -403,22 +408,23 @@ int tcpci_alert(struct tcpc_device *tcpc)
 		wake_up(&tcpc->tx_wait_que);
 #endif	/* CONFIG_USB_POWER_DELIVERY */
 
-	for (i = 0; i < ARRAY_SIZE(tcpci_alert_handlers); i++) {
-		if (tcpci_alert_handlers[i].bit_mask & alert_status) {
-			if (tcpci_alert_handlers[i].handler)
-				tcpci_alert_handlers[i].handler(tcpc);
-		}
-	}
+	if ((tcpc->tcpc_flags & TCPC_FLAGS_ALERT_V10) &&
+	    (alert_status & TCPC_REG_ALERT_EXT_VBUS_80))
+		alert_status |= TCPC_REG_ALERT_POWER_STATUS;
 
-	/* unmask alert */
-	rv = tcpci_set_alert_mask(tcpc, alert_mask);
+	for (i = 0; i < ARRAY_SIZE(tcpci_alert_handlers); i++)
+		if (tcpci_alert_handlers[i].bit_mask & alert_status)
+			tcpci_alert_handlers[i].handler(tcpc);
+
+	if (masked && !(alert_status & TCPC_REG_ALERT_RX_HARD_RST))
+		rv = tcpci_set_alert_mask(tcpc, alert_mask);
 
 	if (tcpc->tcpc_flags & TCPC_FLAGS_ALERT_V10)
 		return rv;
 
 	tcpci_vbus_level_refresh(tcpc);
 	if (vbus_level != tcpc->vbus_level)
-		tcpci_vbus_level_changed(tcpc);
+		rv = tcpci_vbus_level_changed(tcpc);
 
 	return rv;
 }
@@ -435,12 +441,8 @@ static inline int tcpci_set_wake_lock(struct tcpc_device *tcpc, bool pd_lock)
 			TCPC_DBG("wake_lock=1\n");
 			__pm_wakeup_event(tcpc->attach_wake_lock,
 					  CONFIG_TCPC_ATTACH_WAKE_LOCK_TOUT);
-			if (tcpc->typec_watchdog)
-				tcpci_set_intrst(tcpc, true);
 		} else {
 			TCPC_DBG("wake_lock=0\n");
-			if (tcpc->typec_watchdog)
-				tcpci_set_intrst(tcpc, false);
 			__pm_relax(tcpc->attach_wake_lock);
 		}
 		return 1;
@@ -462,7 +464,7 @@ static int tcpci_set_wake_lock_pd(struct tcpc_device *tcpc, bool pd_lock)
 		wake_lock_pd--;
 
 	if (wake_lock_pd == 0)
-		__pm_wakeup_event(tcpc->detach_wake_lock, 5000);
+		__pm_wakeup_event(tcpc->detach_wake_lock, 1000);
 
 	tcpci_set_wake_lock(tcpc, wake_lock_pd);
 	tcpc->wake_lock_pd = wake_lock_pd;
@@ -475,9 +477,12 @@ static int tcpci_set_wake_lock_pd(struct tcpc_device *tcpc, bool pd_lock)
 	return 0;
 }
 
-static inline int tcpci_report_usb_port_attached(struct tcpc_device *tcpc)
+int tcpci_report_usb_port_attached(struct tcpc_device *tcpc)
 {
+        struct pd_port *pd_port = &tcpc->pd_port;
+
 	TCPC_INFO("usb_port_attached\n");
+        pd_port->pd_src_state = TCPC_SRC_INIT;
 
 	tcpci_set_wake_lock_pd(tcpc, true);
 
@@ -487,7 +492,6 @@ static inline int tcpci_report_usb_port_attached(struct tcpc_device *tcpc)
 		return 0;
 #endif	/* CONFIG_USB_PD_DISABLE_PE */
 
-	/* MTK Only */
 	if (tcpc->pd_inited_flag)
 		pd_put_cc_attached_event(tcpc, tcpc->typec_attach_new);
 #endif /* CONFIG_USB_POWER_DLEIVERY */
@@ -495,12 +499,13 @@ static inline int tcpci_report_usb_port_attached(struct tcpc_device *tcpc)
 	return 0;
 }
 
-static inline int tcpci_report_usb_port_detached(struct tcpc_device *tcpc)
+int tcpci_report_usb_port_detached(struct tcpc_device *tcpc)
 {
+	struct pd_port *pd_port = &tcpc->pd_port;
 	TCPC_INFO("usb_port_detached\n");
+	pd_port->pd_src_state = TCPC_SRC_INIT;
 
 #if IS_ENABLED(CONFIG_USB_POWER_DELIVERY)
-	/* MTK Only */
 	if (tcpc->pd_inited_flag)
 		pd_put_cc_detached_event(tcpc);
 	else {
@@ -519,12 +524,15 @@ static inline int tcpci_report_usb_port_detached(struct tcpc_device *tcpc)
 
 int tcpci_report_usb_port_changed(struct tcpc_device *tcpc)
 {
+	struct pd_port *pd_port = &tcpc->pd_port;
 	tcpci_notify_typec_state(tcpc);
+	pd_port->pd_src_state = TCPC_SRC_INIT;
 
-	if (tcpc->typec_attach_old == TYPEC_UNATTACHED)
-		tcpci_report_usb_port_attached(tcpc);
-	else if (tcpc->typec_attach_new == TYPEC_UNATTACHED)
+	if (tcpc->typec_attach_new == TYPEC_UNATTACHED ||
+	    tcpc->typec_attach_new == TYPEC_PROTECTION)
 		tcpci_report_usb_port_detached(tcpc);
+	else if (tcpc->typec_attach_old == TYPEC_UNATTACHED)
+		tcpci_report_usb_port_attached(tcpc);
 	else
 		TCPC_DBG2("TCPC Attach Again\n");
 

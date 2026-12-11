@@ -16,7 +16,6 @@ void pe_snk_startup_entry(struct pd_port *pd_port)
 {
 	uint8_t rx_cap = PD_RX_CAP_PE_STARTUP;
 	bool pr_swap = pd_port->state_machine == PE_STATE_MACHINE_PR_SWAP;
-
 #if CONFIG_USB_PD_IGNORE_PS_RDY_AFTER_PR_SWAP
 	uint8_t msg_id_last = pd_port->pe_data.msg_id_rx[TCPC_TX_SOP];
 #endif	/* CONFIG_USB_PD_IGNORE_PS_RDY_AFTER_PR_SWAP */
@@ -42,6 +41,7 @@ void pe_snk_startup_entry(struct pd_port *pd_port)
 void pe_snk_discovery_entry(struct pd_port *pd_port)
 {
 	if (pd_check_pe_during_hard_reset(pd_port)) {
+		pd_set_rx_enable(pd_port, PD_RX_CAP_PE_SEND_WAIT_CAP);
 		pd_enable_vbus_safe0v_detection(pd_port);
 		pd_enable_pe_state_timer(pd_port, PD_TIMER_HARD_RESET_SAFE0V);
 	} else
@@ -114,7 +114,8 @@ void pe_snk_transition_sink_entry(struct pd_port *pd_port)
 
 void pe_snk_ready_entry(struct pd_port *pd_port)
 {
-	if (pd_check_ctrl_msg_event(pd_port, PD_CTRL_WAIT))
+	if (pd_port->state_machine == PE_STATE_MACHINE_NORMAL &&
+	    pd_check_ctrl_msg_event(pd_port, PD_CTRL_WAIT))
 		pd_enable_timer(pd_port, PD_TIMER_SINK_REQUEST);
 
 	pd_notify_pe_snk_explicit_contract(pd_port);
@@ -123,13 +124,7 @@ void pe_snk_ready_entry(struct pd_port *pd_port)
 
 void pe_snk_hard_reset_entry(struct pd_port *pd_port)
 {
-	int rv = 0;
-	uint32_t chip_id = 0;
 	pd_send_hard_reset(pd_port);
-	rv = tcpci_get_chip_id(pd_port->tcpc, &chip_id);
-	if (!rv &&  SC2150A_DID == chip_id) {
-		pd_enable_timer(pd_port,PD_TIMER_HARD_RESET_COMPLETE);
-	}
 }
 
 void pe_snk_transition_to_default_entry(struct pd_port *pd_port)

@@ -25,12 +25,6 @@ DECL_PE_STATE_TRANSITION(PD_DPM_MSG_ACK) = {
 };
 DECL_PE_STATE_REACTION(PD_DPM_MSG_ACK);
 
-DECL_PE_STATE_TRANSITION(PD_DPM_MSG_CAP_CHANGED) = {
-	{ PE_SRC_READY, PE_SRC_SEND_CAPABILITIES },
-	{ PE_SRC_WAIT_NEW_CAPABILITIES, PE_SRC_SEND_CAPABILITIES },
-};
-DECL_PE_STATE_REACTION(PD_DPM_MSG_CAP_CHANGED);
-
 /* Timer Event reactions */
 
 DECL_PE_STATE_TRANSITION(PD_TIMER_PS_HARD_RESET) = {
@@ -289,9 +283,6 @@ static inline bool pd_process_dpm_msg(
 			PE_SRC_NEGOTIATE_CAPABILITIES,
 			PE_SRC_CAPABILITY_RESPONSE);
 
-	case PD_DPM_CAP_CHANGED:
-		return PE_MAKE_STATE_TRANSIT(PD_DPM_MSG_CAP_CHANGED);
-
 	default:
 		return false;
 	}
@@ -305,10 +296,6 @@ static inline bool pd_process_hw_msg_vbus_present(
 	struct pd_port *pd_port, struct pd_event *pd_event)
 {
 	switch (pd_port->pe_state_curr) {
-	case PE_SRC_STARTUP:
-		pd_enable_timer(pd_port, PD_TIMER_SOURCE_START);
-		break;
-
 	case PE_SRC_TRANSITION_TO_DEFAULT:
 		pd_put_pe_event(pd_port, PD_PE_POWER_ROLE_AT_DEFAULT);
 		break;
@@ -330,12 +317,10 @@ static inline bool pd_process_hw_msg_tx_failed(
 		}
 	}
 
-#if CONFIG_PD_SRC_RESET_CABLE
 	if (pd_port->pe_state_curr == PE_SRC_CBL_SEND_SOFT_RESET) {
 		PE_TRANSIT_STATE(pd_port, PE_SRC_SEND_CAPABILITIES);
 		return true;
 	}
-#endif	/*  CONFIG_PD_SRC_RESET_CABLE */
 
 	return pd_process_tx_failed_discard(pd_port, pd_event->msg);
 }
@@ -392,27 +377,20 @@ static inline bool pd_process_pe_msg(
 static inline bool pd_process_timer_msg_source_start(
 	struct pd_port *pd_port, struct pd_event *pd_event)
 {
-#if CONFIG_USB_PD_SRC_STARTUP_DISCOVER_ID
 	if (pd_is_discover_cable(pd_port) &&
-		pd_port->pe_data.msg_id_tx[TCPC_TX_SOP_PRIME] == 0) {
-
-#if CONFIG_PD_SRC_RESET_CABLE
+	    !pd_port->pe_data.cable_discovered_state) {
 		if (pd_is_reset_cable(pd_port)) {
 			PE_TRANSIT_STATE(pd_port, PE_SRC_CBL_SEND_SOFT_RESET);
 			return true;
 		}
-#endif	/* CONFIG_PD_SRC_RESET_CABLE */
 
-		if (vdm_put_dpm_discover_cable_event(pd_port))
+		if (vdm_put_dpm_discover_cable_id_event(pd_port))
 			return false;
 	}
-#endif	/* CONFIG_USB_PD_SRC_STARTUP_DISCOVER_ID */
 
 	switch (pd_port->pe_state_curr) {
 	case PE_SRC_STARTUP:
-#if CONFIG_PD_SRC_RESET_CABLE
 	case PE_SRC_CBL_SEND_SOFT_RESET:
-#endif	/* CONFIG_PD_SRC_RESET_CABLE */
 		PE_TRANSIT_STATE(pd_port, PE_SRC_SEND_CAPABILITIES);
 		return true;
 	}
@@ -454,11 +432,9 @@ static inline bool pd_process_timer_msg(
 	case PD_TIMER_SOURCE_CAPABILITY:
 		return pd_process_timer_msg_source_cap(pd_port, pd_event);
 
-#if CONFIG_PD_SRC_RESET_CABLE
 	case PD_TIMER_SENDER_RESPONSE:
 		return PE_MAKE_STATE_TRANSIT_SINGLE(
 			PE_SRC_CBL_SEND_SOFT_RESET, PE_SRC_SEND_CAPABILITIES);
-#endif	/*  CONFIG_PD_SRC_RESET_CABLE */
 
 	case PD_TIMER_PS_HARD_RESET:
 		return PE_MAKE_STATE_TRANSIT(PD_TIMER_PS_HARD_RESET);
@@ -474,32 +450,26 @@ static inline bool pd_process_timer_msg(
 			pd_dpm_src_transition_power(pd_port);
 		break;
 
-#if CONFIG_PD_DISCOVER_CABLE_ID
 	case PD_TIMER_DISCOVER_ID:
-		vdm_put_dpm_discover_cable_event(pd_port);
+		vdm_put_dpm_discover_cable_id_event(pd_port);
 		break;
-#endif	/* CONFIG_PD_DISCOVER_CABLE_ID */
 
 	case PD_TIMER_SRC_RECOVER:
 		pd_dpm_source_vbus(pd_port, true);
 		pd_enable_vbus_valid_detection(pd_port, true);
 		break;
 
-#if CONFIG_USB_PD_REV30_COLLISION_AVOID
+#if CONFIG_USB_PD_REV30
 	case PD_TIMER_SINK_TX:
 		if (pd_port->pe_data.pd_traffic_control == PD_SINK_TX_NG)
 			pd_port->pe_data.pd_traffic_control = PD_SOURCE_TX_OK;
-
 #if CONFIG_USB_PD_REV30_SRC_FLOW_DELAY_STARTUP
 		if (pd_port->pe_data.pd_traffic_control == PD_SOURCE_TX_START)
 			pd_port->pe_data.pd_traffic_control = PD_SINK_TX_OK;
 #endif	/* CONFIG_USB_PD_REV30_SRC_FLOW_DELAY_STARTUP */
-
 		dpm_reaction_set_ready_once(pd_port);
-
 		break;
-#endif	/* CONFIG_USB_PD_REV30_COLLISION_AVOID */
-#if CONFIG_USB_PD_REV30
+
 	case PD_TIMER_CK_NOT_SUPPORTED:
 		return PE_MAKE_STATE_TRANSIT_SINGLE(
 			PE_SRC_CHUNK_RECEIVED, PE_SRC_SEND_NOT_SUPPORTED);
