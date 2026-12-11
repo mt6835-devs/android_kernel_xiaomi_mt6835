@@ -1,0 +1,151 @@
+#include <dt-bindings/phy/phy.h>
+#include "battery_secret.dtsi"
+
+&odm {
+	charger_sysfs: charger_sysfs {
+		compatible = "lc,charger_sysfs";
+		def-supply = <&charger>;
+	};
+
+	xm_smart_chg: xm_smart_chg {
+		compatible = "xiaomi,xm_smart_chg";
+		status = "ok";
+		label = "smart_charging";
+		xiaomi,pd-thermal-mitigation = <6000000 5400000 5000000
+				4500000 4000000 3700000 3400000 3000000 2800000
+				2500000 2250000 1500000 1000000 800000 500000
+				350000 800000 800000>;
+		xiaomi,pd-thermal-mitigation-fast = <6000000 6000000 6000000
+				5400000 5000000 4500000 4000000 3700000 2800000
+				2500000 2250000 1500000 1000000 800000 500000
+				350000 800000 800000>;
+	};
+};
+
+&i2c5 {
+	#include "tcpc_upm7610.dtsi"
+	#include "sw_upm6922.dtsi"
+	#include "sw_sc8960x.dtsi"
+};
+
+&i2c0 {
+	#include "cp_sc8530.dtsi"
+	#include "cp_upm6722.dtsi"
+
+	// add for P01
+	#include "sw_sc8960x.dtsi"
+};
+
+&i2c6 {
+	#include "sw_sc8960x.dtsi"
+};
+
+&pd_adapter {
+        force_cv;
+};
+
+&pe5 {
+        vbat_cv = <4530>;
+        start_soc_min = <0>;
+        chg_time_max = <10800>;
+};
+
+&mtk_ctd {
+	//bc12-psy-port0 = <&upm6922_charger>;
+	phys = <&u2port0 PHY_TYPE_USB2>;
+	phy-names = "usb2-phy";
+	usb = <&ssusb>;
+};
+
+&charger {
+	/* anti-burn */
+	io-channels = <&auxadc 0>, <&auxadc 2>;
+	io-channel-names = "anti-burn-ch0", "anti-burn-ch2";
+	anti-burn-mos-gpios = <&pio 150 0>;
+	anti-burn,temperature-lookup-table = <(-40000) 1908 (-39000) 1898 (-38000) 1887 (-37000) 1875
+						 (-36000) 1862 (-35000) 1849 (-34000) 1835 (-33000) 1821
+						 (-32000) 1806 (-31000) 1790 (-30000) 1773 (-29000) 1755
+						 (-28000) 1737 (-27000) 1718 (-26000) 1698 (-25000) 1678
+						 (-24000) 1656 (-23000) 1634 (-22000) 1612 (-21000) 1588
+						 (-20000) 1564 (-19000) 1539 (-18000) 1514 (-17000) 1488
+						 (-16000) 1461 (-15000) 1434 (-14000) 1406 (-13000) 1378
+						 (-12000) 1350 (-11000) 1321 (-10000) 1292 (-9000) 1262
+						 (-8000) 1233 (-7000) 1203 (-6000) 1173 (-5000) 1143
+						 (-4000) 1113 (-3000) 1084 (-2000) 1054 (-1000) 1024
+						 0 995 1000 966 2000 937 3000 909
+						 4000 881 5000 854 6000 826 7000 800
+						 8000 774 9000 748 10000 723 11000 698
+						 12000 675 13000 651 14000 628 15000 606
+						 16000 585 17000 564 18000 543 19000 524
+						 20000 505 21000 486 22000 468 23000 451
+						 24000 434 25000 418 26000 402 27000 387
+						 28000 373 29000 359 30000 345 31000 332
+						 32000 320 33000 307 34000 296 35000 285
+						 36000 274 37000 264 38000 254 39000 244
+						 40000 235 41000 226 42000 218 43000 209
+						 44000 202 45000 194 46000 187 47000 180
+						 48000 173 49000 167 50000 161 51000 155
+						 52000 149 53000 144 54000 138 55000 133
+						 56000 129 57000 124 58000 119 59000 115
+						 60000 111 61000 107 62000 103 63000 100
+						 64000 96 65000 93 66000 90 67000 87
+						 68000 84 69000 81 70000 78 71000 75
+						 72000 73 73000 70 74000 68 75000 66
+						 76000 63 77000 61 78000 59 79000 57
+						 80000 55 81000 54 82000 52 83000 50
+						 84000 49 85000 47 86000 46 87000 44
+						 88000 43 89000 41 90000 40 91000 39
+						 92000 38 93000 37 94000 35 95000 34
+						 96000 33 97000 32 98000 31 99000 30
+						 100000 29 101000 29 102000 28 103000 27
+						 104000 26 105000 25 106000 25 107000 24
+						 108000 23 109000 23 110000 22 111000 21
+						 112000 21 113000 20 114000 20 115000 19
+						 116000 19 117000 18 118000 18 119000 17
+						 120000 17 121000 16 122000 16 123000 15
+						 124000 15 125000 15>;
+
+	/* cv */
+	battery_cv = <4530000>;
+	max_charger_voltage = <11500000>;
+	/* sw jeita */
+	enable_sw_jeita;
+	jeita_temp_above_t6_cv = <4100000>;//>60
+	jeita_temp_t5_to_t6_cv = <4100000>;//45-60
+	jeita_temp_t4_to_t5_cv = <4480000>;//35-45
+	jeita_temp_t3_to_t4_cv = <4480000>;//15-35
+	jeita_temp_t2_to_t3_cv = <4500000>;//10-15
+	jeita_temp_t1_to_t2_cv = <4500000>;//5-10
+	jeita_temp_t0_to_t1_cv = <4500000>;//0-5
+	jeita_temp_below_t0_cv = <4500000>;//<0
+
+	temp_t6_thres = <55>;
+	temp_t6_thres_minus_x_degree = <53>;
+	temp_t5_thres = <45>;
+	temp_t5_thres_minus_x_degree = <43>;
+	temp_t4_thres = <35>;
+	temp_t4_thres_minus_x_degree = <33>;
+	temp_t3_thres = <15>;
+	temp_t3_thres_minus_x_degree = <13>;
+	temp_t2_thres = <10>;
+	temp_t2_thres_plus_x_degree = <8>;
+	temp_t1_thres = <5>;
+	temp_t1_thres_plus_x_degree = <3>;
+	temp_t0_thres = <0>;
+	temp_neg_10_thres_plus_x_degree = <(-8)>;
+	temp_neg_10_thres = <(-10)>;
+
+	jeita_current_t5_to_t6 = <2935000>;
+	jeita_current_temp_t4_to_t5 = <6000000>;
+	jeita_current_temp_t3_to_t4 = <6000000>;
+	jeita_current_temp_t2_to_t3 = <4696000>;
+	jeita_current_temp_t1_to_t2 = <2935000>;
+	jeita_current_temp_t0_to_t1 = <1174000>;
+	jeita_current_temp_below_t0 = <587000>;
+
+	/* charging current */
+	usb_charger_current = <500000>;
+	ac_charger_current = <2000000>;
+	ac_charger_input_current = <2000000>;
+	charging_host_charger_current = <900000>;
+};

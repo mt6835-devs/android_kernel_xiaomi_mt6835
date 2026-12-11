@@ -1,0 +1,376 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * Device-specific base DTB overrides for Redmi 13R 5G / 14C / POCO M6 5G (tornado)
+ */
+
+#include <dt-bindings/phy/phy.h>
+
+&{/} {
+	pe45: pe45 {
+		compatible = "mediatek,charger,pe45";
+
+		min-charger-voltage = <4600000>;
+		pe45-stop-battery-soc = <80>;
+
+		high-temp-to-leave-pe45 = <46>;
+		high-temp-to-enter-pe45 = <39>;
+		low-temp-to-leave-pe45 = <10>;
+		low-temp-to-enter-pe45 = <16>;
+		ibus-err = <14>;
+
+		/* PE 4.5 cable impedance (mohm) */
+		pe45-r-cable-1a-lower = <500>;
+		pe45-r-cable-2a-lower = <351>;
+		pe45-r-cable-3a-lower = <240>;
+		pe45-r-cable-level = <200 300 400 500 500>;
+		pe45-r-cable-voltage = <5000 5500 6000 6500 7000>;
+		pe45-r-cable-current-limit = <3000 3000 3000 2500 2200>;
+
+		/* single charger */
+		sc-input-current = <3200000>;
+		sc-charger-current = <3000000>;
+
+		/* dual charger in series */
+		dcs-input-current = <3200000>;
+		dcs-chg1-charger-current = <1500000>;
+		dcs-chg2-charger-current = <1500000>;
+
+		dual-polling-ieoc = <450000>;
+		slave-mivr-diff = <100000>;
+		vbat-threshold = <4150>;
+	};
+};
+
+&reserved_memory {
+	dpmaif_resv_cache_mem: ccci-dpmaif-cache-memory {
+		compatible = "mediatek,dpmaif-resv-cache-mem";
+		size = <0 0x00190000>; /* 1638400 Bytes for 1rxq */
+		alignment = <0 0x1000>;
+		alloc-ranges = <0 0x40000000 0 0xf0000000>;
+	};
+
+	dpmaif_resv_nocache_mem: ccci-dpmaif-nocache-memory {
+		compatible = "mediatek,dpmaif-resv-nocache-mem";
+		no-map;
+		size = <0 0x0050000>; /* 327680 Bytes */
+		alignment = <0 0x1000>;
+		alloc-ranges = <0 0x40000000 0 0xf0000000>;
+	};
+};
+
+&soc {
+	simtray: simtray {
+		compatible = "xiaomi,simtray-status";
+		status-gpio = <&pio 14 0>;
+	};
+};
+
+&odm {
+	thermal_message: thermal-message {
+		board-sensor = "VIRTUAL-SENSOR";
+	};
+};
+
+&thermal_zones {
+	n77pa_ntc {
+		polling-delay = <1000>; /* milliseconds */
+		polling-delay-passive = <1000>; /* milliseconds */
+		thermal-sensors = <&N77PA_thermistor1>;
+	};
+
+	charger_ntc {
+		polling-delay = <1000>; /* milliseconds */
+		polling-delay-passive = <1000>; /* milliseconds */
+		thermal-sensors = <&Charger_thermistor1>;
+	};
+
+	camera-therm {
+		polling-delay = <1000>; /* milliseconds */
+		polling-delay-passive = <1000>; /* milliseconds */
+		thermal-sensors = <&Lcm_thermistor1>;
+	};
+};
+
+&regulator_vibrator {
+	min-volt = <3300000>;
+	max-volt = <3300000>;
+};
+
+&u2port0 {
+	mediatek,eye-term = <6>;
+	mediatek,eye-term-no-panel = <3>;
+	mediatek,discth = <15>;
+};
+
+&vdec {
+	max-op-rate-table =
+		<877088845 921600 30 3686400 30 8847360 30>, /* MPEG4 */
+		<859189832 921600 60 2228224 60 8912896 30>, /* H.263 */
+		<875967048 921600 30 3686400 30 8847360 30>, /* H.264 */
+		<826496577 921600 30 3686400 30 8847360 30>, /* H.264 */
+		<1129727304 921600 30 3686400 30 8847360 30>, /* HEVC */
+		<892744264 921600 30 3686400 30 8847360 30>, /* H.265 */
+		<809062486 921600 30 3686400 30 8847360 30>; /* VP9 */
+	throughput-table =
+		<877088845 0 642 642>, /* MPEG4, FHD60 416M */
+		<859189832 0 597 597>, /* H.263, FHD60 312M */
+		<875967048 0 595 595>, /* H.264 */
+		<826496577 0 595 595>, /* H.264 */
+		<1129727304 0 595 595>, /* HEVC */
+		<892744264 0 595 595>, /* H.265 */
+		<809062486 0 595 595>; /* VP9 */
+};
+
+&afe {
+	pinctrl-names =
+		"aud_clk_mosi_off",
+		"aud_clk_mosi_on",
+		"aud_dat_mosi_off",
+		"aud_dat_mosi_on",
+		"aud_dat_miso0_off",
+		"aud_dat_miso0_on",
+		"aud_dat_miso1_off",
+		"aud_dat_miso1_on",
+		"aud_gpio_i2s0_off",
+		"aud_gpio_i2s0_on",
+		"aud_gpio_i2s3_off",
+		"aud_gpio_i2s3_on",
+		"vow_dat_miso_off",
+		"vow_dat_miso_on",
+		"vow_clk_miso_off",
+		"vow_clk_miso_on";
+	pinctrl-12 = <&vow_dat_miso_off>;
+	pinctrl-13 = <&vow_dat_miso_on>;
+	pinctrl-14 = <&vow_clk_miso_off>;
+	pinctrl-15 = <&vow_clk_miso_on>;
+};
+
+&lk_charger {
+	enable-anime;
+	max_charger_voltage = <1400000>;
+
+	/* charging current */
+	ac_charger_current = <1500000>;
+	ac_charger_input_current = <1500000>;
+
+	/* battery temperature protection */
+	temp_t0_threshold = <(-10)>;
+	temp_t1_threshold = <0>;
+	temp_t2_threshold = <5>;
+	temp_t3_threshold = <10>;
+	temp_t4_threshold = <15>;
+	temp_t5_threshold = <35>;
+	temp_t6_threshold = <45>;
+	temp_t7_threshold = <58>;
+
+	temp_t0_t1_cur = <587>;
+	temp_t1_t2_cur = <1174>;
+	temp_t2_t3_cur = <2935>;
+	temp_t3_t4_cur = <4696>;
+	temp_t4_t5_cur = <6000>;
+	temp_t5_t6_cur = <6000>;
+	temp_t6_t7_cur = <2935>;
+
+	charger_i2c_channel = <5>;
+};
+
+&pdc {
+	min-charger-voltage = <4600000>;
+	pd-vbus-low-bound = <5000000>;
+	pd-vbus-upper-bound = <5000000>;
+	vsys-watt = <5000000>;
+	ibus-err = <14>;
+
+	pd-stop-battery-soc = <80>;
+
+	/* single charger */
+	sc-input-current = <3200000>;
+	sc-charger-current = <3000000>;
+
+	/* dual charger in series */
+	dcs-input-current = <3200000>;
+	dcs-chg1-charger-current = <1500000>;
+	dcs-chg2-charger-current = <1500000>;
+
+	/* dual charger */
+	dual-polling-ieoc = <450000>;
+	slave-mivr-diff = <100000>;
+	vbat-threshold = <4150>;
+
+	/* rcable */
+	enable-inductor-protect = <1>;
+};
+
+&pe5 {
+	ta_cv_ss_repeat_tmin = <25>;
+	start_vbat_max = <4300>;
+	ta_blanking = <400>;
+};
+
+&charger {
+	charger = <&mt6375_chg>;
+
+	/* common */
+	battery_cv = <4350000>;
+	max_charger_voltage = <6500000>;
+	min_charger_voltage = <4500000>;
+
+	/* sw jeita */
+	jeita_temp_above_t4_cv = <4240000>;
+	jeita_temp_t3_to_t4_cv = <4240000>;
+	jeita_temp_t2_to_t3_cv = <4340000>;
+	jeita_temp_t1_to_t2_cv = <4240000>;
+	jeita_temp_t0_to_t1_cv = <4040000>;
+	jeita_temp_below_t0_cv = <4040000>;
+	temp_t4_thres = <50>;
+	temp_t4_thres_minus_x_degree = <47>;
+	temp_t3_thres = <45>;
+	temp_t3_thres_minus_x_degree = <39>;
+	temp_t2_thres = <10>;
+	temp_t2_thres_plus_x_degree = <16>;
+	temp_t1_thres = <0>;
+	temp_t1_thres_plus_x_degree = <6>;
+	temp_t0_thres = <0>;
+	temp_t0_thres_plus_x_degree = <0>;
+	temp_neg_10_thres = <0>;
+
+	/* battery temperature protection */
+	min_charge_temp_plus_x_degree = <6>;
+	max_charge_temp = <50>;
+	max_charge_temp_minus_x_degree = <47>;
+
+	/* charging current */
+	usb_charger_current = <500000>;
+	ac_charger_current = <2050000>;
+	ac_charger_input_current = <3200000>;
+	charging_host_charger_current = <1500000>;
+
+	/* dynamic mivr */
+	enable_dynamic_mivr;
+};
+
+&scp {
+	scp-sramsize = <0x80000>;
+	scp_sramSize = <0x80000>;
+	/* id, mbox, send_size */
+	send_table =
+		< 0 0 11>,/* IPI_OUT_AUDIO_VOW_1 */
+		<14 0  1>,/* IPI_OUT_DVFS_SET_FREQ_1 */
+		<15 0  2>,/* IPI_OUT_C_SLEEP_1 */
+		<16 0  1>,/* IPI_OUT_TEST_1 */
+		<50 1  1>,/* IPI_OUT_TP_PS */
+		<17 1  6>,/* IPI_OUT_LOGGER_CTRL */
+		<18 1  2>,/* IPI_OUT_SCPCTL_1 */
+		< 4 2  1>,/* IPI_OUT_DVFS_SET_FREQ_0 */
+		< 5 2  2>,/* IPI_OUT_C_SLEEP_0 */
+		< 6 2  1>,/* IPI_OUT_TEST_0 */
+		<41 2  2>,/* IPI_OUT_DEBUG_CMD */
+		<33 2 16>,/* IPI_OUT_SCP_CONNSYS */
+		< 3 3  4>,/* IPI_OUT_APCCCI_0 */
+		<26 3  9>,/* IPI_OUT_AUDIO_ULTRA_SND_0 */
+		<35 3  2>,/* IPI_OUT_C_SCP_HWVOTER_DEBUG */
+		<29 3 16>,/* IPI_OUT_SENSOR_CTRL */
+		<31 3  7>;/* IPI_OUT_SENSOR_NOTIFY */
+
+	/* feature, frequecy, coreid */
+	scp_feature_tbl = < 0   5 0>,	/* vow */
+			  < 1   0 0>,	/* sensor */
+			  < 2  26 0>,	/* flp */
+			  < 3   0 0>,	/* rtos */
+			  < 4 200 0>,	/* speaker */
+			  < 5   0 0>,	/* vcore */
+			  < 6 135 0>,	/* barge in */
+			  < 7  10 0>,	/* vow dump */
+			  < 8  80 0>,	/* vow vendor M */
+			  < 9  43 0>,	/* vow vendor A */
+			  <10  22 0>,	/* vow vendor G */
+			  <11  20 0>,	/* vow dual mic */
+			  <12 100 0>,	/* vow dual mic barge in */
+			  <13 200 0>,	/* ultrasound */
+			  <14 100 0>,	/* spk process */
+			  <15 728 0>;	/* voice call */
+
+	secure-dump-size = <0x480000>;
+	secure_dump_size = <0x480000>;
+	scp-mem-tbl = <0 0x0 0x0>, /* secure dump */
+		      < 1 0xca700 0x0>, /* vow */
+		      < 2 0x100000 0x0>, /* sensor main*/
+		      < 3 0x180000 0x0>, /* logger */
+		      < 4 0x200000 0x0>, /* audio 2M*/
+		      < 5 0xa000 0x0>, /* vow bargein */
+		      < 7 0x19000 0x0>, /* ultrasound*/
+		      < 8 0x10000 0x0>, /* sensor supper*/
+		      < 9 0x1000 0x0>, /* sensor list */
+		      <10 0x2000 0x0>, /* sensor debug */
+		      <11 0x100 0x0>, /* sensor custom writer */
+		      <12 0x100 0x0>, /* sensor custom reader */
+		      <14 0x19000 0x0>; /* 13: AOV, 14: rv spk */
+};
+
+&extcon_usb {
+	charger = <&mt6375_chg>;
+	mediatek,bypss-typec-sink = <1>;
+};
+
+&pd_adapter {
+	boot_mode = <&chosen>;
+	phys = <&u2port0 PHY_TYPE_USB2>;
+	phy-names = "usb2-phy";
+};
+
+&mtk_ctd {
+	bc12 = <&mt6375_chg>;
+	bc12_sel = <0>;
+};
+
+&i2c5 {
+	clock-frequency = <1000000>;
+};
+
+&mt6375_chg {
+	bc12_sel = <&mtk_ctd>;
+};
+
+&mt6375_typec {
+	tcpc,rp_level = <0>;
+	tcpc,notifier_supply_num = <3>;
+	boot_mode = <&chosen>;
+	tcpc,en_wd_sbu_polling;
+	tcpc,en_wd_polling_only;
+
+	pd-data {
+		pd,source-cap-ext = <0x637529cf 0x00000000 0x00000000
+				     0x00000000 0x00000000 0x07010000>;
+		pd,charging_policy = <0x21>;
+		pd,source-pdo-data = <0x00019032>;
+		pd,sink-pdo-size = <2>;
+		pd,sink-pdo-data = <0x000190c8 0x000190c8>;
+		pd,id-vdo-size = <4>;
+		pd,id-vdo-data = <0xec0029cf 0x0 0x00010000 0x11000001>;
+		pd,country_nr = <0>;
+	};
+
+	dpm_caps {
+		local_vconn_supply;
+		attempt_discover_id;
+	};
+
+	displayport {
+		usbr20_not_used;
+		dfp_d {
+			pin_assignment,mode_f;
+		};
+	};
+};
+
+&i2c6 {
+	ps5169: ps5169@28 {
+		compatible = "parade,ps5169";
+		reg = <0x28>;
+		status = "disable";
+	};
+};
+
+&rt5133 {
+	status = "disabled";
+};
