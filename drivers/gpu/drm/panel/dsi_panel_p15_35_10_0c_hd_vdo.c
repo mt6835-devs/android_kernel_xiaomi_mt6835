@@ -66,7 +66,8 @@ extern int lcd_bias_write_bytes(unsigned char addr, unsigned char value);
 
 extern bool lcd_reset_keep_high_zeroc;
 extern bool prox_lcd_reset_keep_high_zeroc;
-extern bool esd_panel_dead;
+extern int get_panel_dead_flag(void);
+extern void set_panel_dead_flag(int value);
 
 struct lcm {
 	struct device *dev;
@@ -228,14 +229,14 @@ static int lcm_unprepare(struct drm_panel *panel)
 	msleep(20);
 	ctx->error = 0;
 	ctx->prepared = false;
-	if (prox_lcd_reset_keep_high_zeroc && esd_panel_dead == false) {
+	if (prox_lcd_reset_keep_high_zeroc && !get_panel_dead_flag()) {
 		push_table(ctx, TP,
 			sizeof(TP) / sizeof(struct LCM_setting_table));
 		pr_info("[LCM] prox_lcd_reset_keep_high_zeroc = %d\n",prox_lcd_reset_keep_high_zeroc);
 		pr_info("[LCM]%s:tp_promixity_en\n",__func__);
 		return 0;
 	}
-	if (lcd_reset_keep_high_zeroc && esd_panel_dead == false) {
+	if (lcd_reset_keep_high_zeroc && !get_panel_dead_flag()) {
 		pr_info("[LCM]%s:lcd_reset_keep_high_zeroc = %d\n",lcd_reset_keep_high_zeroc);
 		lcm_dcs_write_seq_static(ctx, 0x10);
 		msleep(120);
@@ -321,7 +322,7 @@ static int lcm_prepare(struct drm_panel *panel)
 	int ret;
 	unsigned char cmd = 0x00;
 	unsigned char data = 0xFF;
-	esd_panel_dead = false;
+	set_panel_dead_flag(0);
 	pr_info("%s ++++\n", __func__);
 	if (ctx->prepared)
 		return 0;

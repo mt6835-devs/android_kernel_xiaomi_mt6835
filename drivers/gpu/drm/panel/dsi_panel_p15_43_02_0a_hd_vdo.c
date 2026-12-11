@@ -61,7 +61,8 @@
 
 extern bool lcd_reset_keep_high_zeroa;
 extern bool prox_lcd_reset_keep_high_zeroa;
-extern bool esd_panel_dead;
+extern int get_panel_dead_flag(void);
+extern void set_panel_dead_flag(int value);
 static struct drm_notifier_data z_notify_data;
 static int current_fps = 120;
 static int curr_bl1;
@@ -314,12 +315,12 @@ static int lcm_unprepare(struct drm_panel *panel)
 	msleep(20);
 	ctx->error = 0;
 	ctx->prepared = false;
-	if (prox_lcd_reset_keep_high_zeroa  && esd_panel_dead == false) {
+	if (prox_lcd_reset_keep_high_zeroa && !get_panel_dead_flag()) {
 		pr_info("[LCM]%s:prox_lcd_reset_keep_high_zeroa = %d\n",prox_lcd_reset_keep_high_zeroa);
 		pr_info("[LCM]%s:tp_promixity_en\n",__func__);
 		return 0;
 	}
-	if (lcd_reset_keep_high_zeroa && esd_panel_dead == false) {
+	if (lcd_reset_keep_high_zeroa && !get_panel_dead_flag()) {
 		pr_info("[LCM]%s:lcd_reset_keep_high_zeroa = %d\n",lcd_reset_keep_high_zeroa);
 		lcm_dcs_write_seq_static(ctx, 0x10);
 		msleep(120);
@@ -398,7 +399,7 @@ static int lcm_prepare(struct drm_panel *panel)
 	int ret;
 	unsigned char cmd = 0x00;
 	unsigned char data = 0xFF;
-	esd_panel_dead = false;
+	set_panel_dead_flag(0);
 	pr_info("%s\n", __func__);
 	if (ctx->prepared)
 		return 0;
