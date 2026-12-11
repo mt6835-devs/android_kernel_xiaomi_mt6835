@@ -8,6 +8,7 @@
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/phy/phy.h>
 #include <dt-bindings/pinctrl/mt6835-pinfunc.h>
+#include <air/air-base-overrides.dtsi>
 #include "mediatek/mt6835_6377.dtsi"
 #include "mediatek/cust_mt6835_camera.dtsi"
 
