@@ -1368,6 +1368,9 @@ config TOUCHSCREEN_ZINITIX
 
 source "drivers/input/touchscreen/ft8057p_spi/Kconfig"
 source "drivers/input/touchscreen/nt36528_spi/Kconfig"
+source "drivers/input/touchscreen/nt36528a_spi/Kconfig"
+source "drivers/input/touchscreen/focaltech_spi/Kconfig"
+source "drivers/input/touchscreen/td4160_spi/Kconfig"
 source "drivers/input/touchscreen/lct_tp/Kconfig"
 source "drivers/input/touchscreen/xiaomi_tp/Kconfig"
 
