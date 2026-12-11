@@ -2822,7 +2822,7 @@ get_app_info:
 				"unkown firmware name!!");
 		sprintf(tp_info_buf, "unkown firmware name !!");
 	}
-	update_lct_tp_info(tp_info_buf);
+	update_lct_tp_info(tp_info_buf, NULL);
 
 exit:
 	kfree(resp_buf);
@@ -4668,7 +4668,7 @@ static int ovt_tcm_probe(struct platform_device *pdev)
 	}
 #endif
 
-	retval = init_lct_tp_info("[Vendor]unkown,[FW]unkown,[IC]unkown\n");
+	retval = init_lct_tp_info("[Vendor]unkown,[FW]unkown,[IC]unkown\n", NULL);
 	if (retval < 0) {
 		LOGE(tcm_hcd->pdev->dev.parent,
 				"init_lct_tp_info Failed!\n");

@@ -3,7 +3,7 @@
 
 typedef int (*tp_proximity_switch_cb_t)(bool enable_tp);
 
-extern int init_lct_tp_proximity_switch(tp_work_cb_t callback);
+extern int init_lct_tp_proximity_switch(tp_proximity_switch_cb_t callback);
 extern void uninit_lct_tp_proximity_switch(void);
 extern void set_lct_tp_proximity_switch_status(bool en);
 extern bool get_lct_tp_proximity_switch_status(void);

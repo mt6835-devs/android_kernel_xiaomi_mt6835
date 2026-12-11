@@ -979,7 +979,7 @@ info_retry:
 	NVT_LOG("fw_ver=0x%02X, fw_type=0x%02X, PID=0x%04X\n", ts->fw_ver, buf[14], ts->nvt_pid);
 	NVT_LOG("tp_info: [Vendor]truly,[FW]0x%02x,[IC]nt36528a\n",ts->fw_ver);
 	sprintf(tp_info_buf, "[Vendor]truly,[FW]0x%02x,[IC]nt36528a\n", ts->fw_ver);
-	update_lct_tp_info(tp_info_buf);
+	update_lct_tp_info(tp_info_buf, NULL);
 
 	ret = 0;
 out:
@@ -2677,7 +2677,7 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 		NVT_LOG("init_lct_tp_grip_area Succeeded!\n");
 	}
 #endif
-	ret = init_lct_tp_info("[Vendor]unkown,[FW]unkown,[IC]unkown\n");
+	ret = init_lct_tp_info("[Vendor]unkown,[FW]unkown,[IC]unkown\n", NULL);
 	if (ret < 0) {
 		NVT_ERR("init_lct_tp_info Failed!\n");
 		goto err_init_lct_tp_info_failed;

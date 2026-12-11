@@ -1293,7 +1293,7 @@ int lct_fts_get_tpfwver(const char *cmd)
 
     num_read_chars = snprintf(buf, 64, "[Vendor]HKC,[FW]0x%02x,[IC]ft8057m\n", ts_data->fwver);
 
-    update_lct_tp_info(buf);
+    update_lct_tp_info(buf, NULL);
     //lct_get_lockdown_info();
     FTS_INFO("update tp_info:%s", buf);
 
@@ -1410,7 +1410,7 @@ int lct_create_procfs(struct fts_ts_data *ts_data)
 {
     int ret = 0;
 
-    ret = init_lct_tp_info("[Vendor]HKC,[FW]unknow,[IC]ft8057m\n");
+    ret = init_lct_tp_info("[Vendor]HKC,[FW]unknow,[IC]ft8057m\n", NULL);
     if(ret) {
         FTS_ERROR("create /proc/tp_info & /proc/tp_lockdown_info fail");
         goto err_init_lct_tp_info_fail;
