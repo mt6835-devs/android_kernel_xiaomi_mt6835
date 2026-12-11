@@ -2037,5 +2037,7 @@ config SND_SOC_LPASS_TX_MACRO
 	tristate "Qualcomm TX Macro in LPASS(Low Power Audio SubSystem)"
 
 source "sound/soc/codecs/fs15xx/Kconfig"
+source "sound/soc/codecs/sipa_81xx/Kconfig"
+source "sound/soc/codecs/fs1xxx/Kconfig"
 source "sound/soc/codecs/lct_audio_pa_info/Kconfig"
 endmenu
