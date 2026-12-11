@@ -1185,6 +1185,13 @@ struct mtk_battery {
 	int fake_temp;
 	int fake_cycle;
 	int is_eu_model;
+
+	/* Add for pmic shipmode */
+	bool ship_mode;
+
+	/* Add for shutdown delay */
+	bool shutdown_delay;
+	bool fake_shutdown_delay_enable;
 };
 
 struct mtk_battery_sysfs_field_info {

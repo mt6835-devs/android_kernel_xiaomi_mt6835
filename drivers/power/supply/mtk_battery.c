@@ -951,8 +951,6 @@ static int battery_psy_get_property(struct power_supply *psy,
 	int charge_full = 0;
 	static int last_soc = 0;
 	int charge_counter = 0;
-	struct mtk_charger *info = NULL;
-	struct power_supply *info_psy = NULL;
 
 	gm = (struct mtk_battery *)power_supply_get_drvdata(psy);
 	bs_data = &gm->bs_data;
@@ -985,7 +983,10 @@ static int battery_psy_get_property(struct power_supply *psy,
 				val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
 		}
 #else
-		if(gm->is_eu_model){
+		if (gm->is_eu_model) {
+			struct mtk_charger *info = NULL;
+			struct power_supply *info_psy = NULL;
+
 			if (IS_ERR_OR_NULL(info)) {
 				info_psy = power_supply_get_by_name("mtk-master-charger");
 				if (!info_psy) {
@@ -995,7 +996,7 @@ static int battery_psy_get_property(struct power_supply *psy,
 					info = power_supply_get_drvdata(info_psy);
 				}
 			}
-			if(info->bat.charge_full){
+			if (info->bat.charge_full) {
 				pr_info("%s: eea charge full, stay FULL before recharge \n", __func__);
 				val->intval = POWER_SUPPLY_STATUS_FULL;
 			}
