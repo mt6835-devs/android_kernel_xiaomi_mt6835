@@ -400,7 +400,8 @@
 #define CLK_MM_DISP_DSI					46
 #define CLK_MM_DISP_DBPI				47
 #define CLK_MM_DISP_HRT_URGENT				48
-#define CLK_MM_NR_CLK					49
+#define CLK_MM_DISP_DSC_WRAP0				49
+#define CLK_MM_NR_CLK					50
 
 /* IMGSYS1 */
 #define CLK_IMGSYS1_LARB9				0

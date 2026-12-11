@@ -167,6 +167,8 @@ static const struct mtk_gate mm_clks[] = {
 			"dbi_ck"/* parent */, 3),
 	GATE_MM2(CLK_MM_DISP_HRT_URGENT, "mm_disp_hrt_urgent",
 			"f26m_ck"/* parent */, 12),
+	GATE_MM0(CLK_MM_DISP_DSC_WRAP0, "mm_disp_dsc_wrap0",
+			"disp0_ck"/* parent */, 27),
 };
 
 static const struct mtk_clk_desc mm_mcd = {
