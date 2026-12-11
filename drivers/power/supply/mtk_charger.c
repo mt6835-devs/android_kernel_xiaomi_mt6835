@@ -99,6 +99,15 @@ struct tag_bootmode {
 	u32 boottype;
 };
 
+typedef struct touchscreen_usb_piugin_data {
+	bool valid;
+	bool usb_plugged_in;
+	void (*event_callback)(void);
+} touchscreen_usb_piugin_data_t;
+
+touchscreen_usb_piugin_data_t g_touchscreen_usb_pulgin = {0};
+EXPORT_SYMBOL(g_touchscreen_usb_pulgin);
+
 static void usbpd_mi_vdm_received_cb(struct mtk_charger *pinfo, struct tcp_ny_cvdm cvdm);
 static void handle_charge_done_and_recharge(struct mtk_charger *info);
 
@@ -3464,6 +3473,11 @@ static int charger_routine_thread(void *arg)
 
 		is_charger_on = mtk_is_charger_on(info);
 
+		g_touchscreen_usb_pulgin.usb_plugged_in = is_charger_on;
+		if (g_touchscreen_usb_pulgin.valid &&
+		    g_touchscreen_usb_pulgin.event_callback)
+			g_touchscreen_usb_pulgin.event_callback();
+
 		if (info->charger_thread_polling == true)
 			mtk_charger_start_timer(info);
 
@@ -4341,6 +4355,61 @@ int charger_manager_pd_is_online(void)
 	return 0;
 }
 EXPORT_SYMBOL(charger_manager_pd_is_online);
+
+int input_suspend_get_flag(void)
+{
+	struct power_supply *psy = NULL;
+	static struct mtk_charger *pinfo = NULL;
+
+	psy = power_supply_get_by_name("mtk-master-charger");
+	if (psy == NULL) {
+		chr_err("get power supply mtk-master-charger FAIL\n");
+		return -EINVAL;
+	}
+
+	pinfo = (struct mtk_charger *)power_supply_get_drvdata(psy);
+	if (pinfo == NULL) {
+		chr_err("get power supply drvdata FAIL\n");
+		return -EINVAL;
+	}
+
+	chr_err("%s pinfo->input_suspend=%d\n", __func__, pinfo->input_suspend);
+	return pinfo->input_suspend;
+}
+EXPORT_SYMBOL(input_suspend_get_flag);
+
+int input_suspend_set_flag(int val)
+{
+	struct power_supply *psy = NULL;
+	static struct mtk_charger *pinfo = NULL;
+	int enable = !!val;
+
+	psy = power_supply_get_by_name("mtk-master-charger");
+	if (psy == NULL) {
+		chr_err("get power supply mtk-master-charger FAIL\n");
+		return false;
+	}
+
+	pinfo = (struct mtk_charger *)power_supply_get_drvdata(psy);
+	if (pinfo == NULL) {
+		chr_err("get power supply drvdata FAIL\n");
+		return false;
+	}
+
+	if (enable) {
+		charger_dev_enable_hz(pinfo->chg1_dev, true);
+		charger_dev_enable(pinfo->chg1_dev, false);
+		pinfo->input_suspend = true;
+	} else {
+		charger_dev_enable_hz(pinfo->chg1_dev, false);
+		charger_dev_enable(pinfo->chg1_dev, true);
+		pinfo->input_suspend = false;
+	}
+
+	chr_err("%d input_suspend: %d\n", val, pinfo->input_suspend);
+	return 0;
+}
+EXPORT_SYMBOL(input_suspend_set_flag);
 #endif
 
 static int mtk_charger_probe(struct platform_device *pdev)
@@ -4575,6 +4644,7 @@ static int mtk_charger_probe(struct platform_device *pdev)
 	info->pe50_start_flag = false;
 
 	info->is_charging = false;
+	info->input_suspend = false;
 	info->power_path_en = true;
 	info->en_power_path = true;
 	info->safety_timer_cmd = -1;

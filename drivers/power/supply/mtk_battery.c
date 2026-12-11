@@ -4052,6 +4052,7 @@ void fg_drv_thread_hrtimer_init(struct mtk_battery *gm)
 
 void update_cycle_work(struct work_struct *work)
 {
+#if IS_ENABLED(CONFIG_BATTERY_SECRET_MANAGER)
 	struct delayed_work *update_work;
 	static struct secret_device *master = NULL;
 	struct mtk_battery *gm;
@@ -4133,6 +4134,7 @@ void update_cycle_work(struct work_struct *work)
 				__func__, raw_soh, gm->aging_factor, ret);
 		}
 	}
+#endif
 }
 
 /* ============================================================ */

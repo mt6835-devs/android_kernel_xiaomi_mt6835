@@ -569,6 +569,7 @@ struct mtk_charger {
 	int wait_times;
 
 	int mtbf_current;
+	bool input_suspend;
 	int fake_batt_full;
 	int pd_type;
 	u32 zero_speed_mode;
