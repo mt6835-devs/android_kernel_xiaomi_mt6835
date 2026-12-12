@@ -3878,6 +3878,7 @@ static unsigned int overlap_to_bw(struct drm_crtc *crtc,
 	return bw;
 }
 
+#define MT6835_TWO_NO_COMPRESS_LAYER_BW_THRESHOLD 5224
 static void mtk_crtc_update_hrt_state(struct drm_crtc *crtc,
 				      unsigned int frame_weight,
 				      struct mtk_drm_lyeblob_ids *lyeblob_ids,
@@ -3964,7 +3965,14 @@ static void mtk_crtc_update_hrt_state(struct drm_crtc *crtc,
 
 		/* Workaround for 120hz SMI larb BW limitation */
 		if (crtc_idx == 0 && max_fps == 120) {
-			if (ovl0_2l_no_compress_num == 1 &&
+			if (priv->data->mmsys_id == MMSYS_MT6835) {
+				if (ovl0_2l_no_compress_num == 2 && frame_weight != 0 &&
+					bw < MT6835_TWO_NO_COMPRESS_LAYER_BW_THRESHOLD) {
+					bw += 400 * bw / frame_weight;
+					DDPINFO("%s increase one layer bw to %d\n",
+						__func__, bw);
+				}
+			} else if (ovl0_2l_no_compress_num == 1 &&
 				bw < 2944) {
 				bw = 2944;
 				DDPINFO("%s CRTC%u dram freq to 1600hz\n",
@@ -8271,6 +8279,9 @@ static void mtk_crtc_addon_connector_disconnect(struct drm_crtc *crtc,
 		case MMSYS_MT6855:
 			mtk_ddp_remove_dsc_prim_MT6855(mtk_crtc, handle);
 			break;
+		case MMSYS_MT6835:
+			mtk_ddp_remove_dsc_prim_MT6835(mtk_crtc, handle);
+			break;
 		default:
 			DDPINFO("%s mtk drm not support mmsys id %d\n",
 				__func__, priv->data->mmsys_id);
@@ -8409,6 +8420,9 @@ void mtk_crtc_addon_connector_connect(struct drm_crtc *crtc,
 			break;
 		case MMSYS_MT6855:
 			mtk_ddp_insert_dsc_prim_MT6855(mtk_crtc, handle);
+			break;
+		case MMSYS_MT6835:
+			mtk_ddp_insert_dsc_prim_MT6835(mtk_crtc, handle);
 			break;
 		default:
 			DDPINFO("%s mtk drm not support mmsys id %d\n",

@@ -6645,6 +6645,8 @@ static const struct of_device_id mtk_ddp_comp_dt_ids[] = {
 	 .data = (void *)MTK_DISP_C3D},
 	{.compatible = "mediatek,mt6879-disp-c3d",
 	 .data = (void *)MTK_DISP_C3D},
+	{.compatible = "mediatek,mt6835-disp-c3d",
+	 .data = (void *)MTK_DISP_C3D},
 	{.compatible = "mediatek,mt6983-disp-tdshp",
 	 .data = (void *)MTK_DISP_TDSHP},
 	{.compatible = "mediatek,mt6985-disp-tdshp",
@@ -6948,6 +6950,8 @@ static const struct of_device_id mtk_ddp_comp_dt_ids[] = {
 	{.compatible = "mediatek,mt6879-disp-dsc",
 	 .data = (void *)MTK_DISP_DSC},
 	{.compatible = "mediatek,mt6855-disp-dsc",
+	 .data = (void *)MTK_DISP_DSC},
+	{.compatible = "mediatek,mt6835-disp-dsc",
 	 .data = (void *)MTK_DISP_DSC},
 	{.compatible = "mediatek,mt6873-disp-dsc",
 	 .data = (void *)MTK_DISP_DSC},
@@ -7465,6 +7469,8 @@ int get_tp_lockdown(void)
 	if (chosen) {
 		temp = (char *)of_get_property(chosen, "lcd_name", (int *)&size);
 	}
+	if (!temp)
+		return 0;
 
 	if(!strcmp(temp, "dsi_panel_c3v_43_02_0a_hd_vdo")){
 		DDPPR_ERR("%s 0a  \n", __func__);
@@ -7498,6 +7504,8 @@ static ssize_t lcd_name_show(struct kobject *kobj,
 	if (chosen) {
 		temp = (char *)of_get_property(chosen, "lcd_name", (int *)&size);
 	}
+	if (!temp)
+		return 0;
 	ret = scnprintf(buf, PAGE_SIZE, "panel_name=%s\n", temp);
 
 	return ret;
@@ -7599,6 +7607,7 @@ static int mtk_drm_probe(struct platform_device *pdev)
 	if (private->data->mmsys_id == MMSYS_MT6835) {
 		if (mtk_drm_get_segment_id(pdev, private))
 			DDPPR_ERR("%s, segment get fail\n", __func__);
+		path_ver_adapt_mt6835();
 	}
 
 	ranges = of_get_property(dev->of_node, "dma-ranges", &len);
