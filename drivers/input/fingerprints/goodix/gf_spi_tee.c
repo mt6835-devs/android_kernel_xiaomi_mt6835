@@ -266,6 +266,16 @@ static int gf_get_gpio_dts_info(struct gf_device *gf_dev)
 		gf_debug(ERR_LOG, "%s can't find fingerprint pinctrl reset_low\n", __func__);
 		return ret;
 	}
+	gf_dev->pins_spi_cs_high = pinctrl_lookup_state(gf_dev->pinctrl_gpios, "fpsensor_fpc_cs_high");
+	if (IS_ERR(gf_dev->pins_spi_cs_high)) {
+		gf_debug(INFO_LOG, "%s optional fpsensor_fpc_cs_high not present\n", __func__);
+		gf_dev->pins_spi_cs_high = NULL;
+	}
+	gf_dev->pins_spi_cs_low = pinctrl_lookup_state(gf_dev->pinctrl_gpios, "fpsensor_fpc_cs_low");
+	if (IS_ERR(gf_dev->pins_spi_cs_low)) {
+		gf_debug(INFO_LOG, "%s optional fpsensor_fpc_cs_low not present\n", __func__);
+		gf_dev->pins_spi_cs_low = NULL;
+	}
 	/*
 	gf_dev->pins_power_high = pinctrl_lookup_state(gf_dev->pinctrl_gpios, "fpsensor_fp_power_high");
 	if (IS_ERR(gf_dev->pins_power_high)) {
@@ -1896,7 +1906,20 @@ static int gf_probe(struct platform_device  *pdev)
 	//gf_power_on(gf_dev);
 	/*enable the power*/
 	pr_err("%s %d now get dts info done!",__func__, __LINE__);
-	gf_hw_power_enable(gf_dev);
+	if (gf_dev->pins_spi_cs_low && gf_dev->pins_spi_cs_high) {
+		pinctrl_select_state(gf_dev->pinctrl_gpios, gf_dev->pins_spi_cs_low);
+		mdelay(1);
+		status = regulator_enable(gf_dev->vreg);
+		if (status)
+			gf_debug(ERR_LOG, "%s, regulator_enable fail!!\n", __func__);
+		pinctrl_select_state(gf_dev->pinctrl_gpios, gf_dev->pins_reset_low);
+		mdelay(15);
+		pr_err("%s %d now reset sensor pull high\n", __func__, __LINE__);
+		pinctrl_select_state(gf_dev->pinctrl_gpios, gf_dev->pins_reset_high);
+		pinctrl_select_state(gf_dev->pinctrl_gpios, gf_dev->pins_spi_cs_high);
+	} else {
+		gf_hw_power_enable(gf_dev);
+	}
 	gf_bypass_flash_gpio_cfg();
 	status = check_hwid(spi_fingerprint);
 	if (status < 0) {
@@ -2184,7 +2207,8 @@ static int check_hwid(struct spi_device *spi)
 		retry ++;
 		gf_spi_read_bytes(gf_dev, 0x0000, 4, rx_test);
 		gf_debug(INFO_LOG,"%s rx_test chip id:0x%x 0x%x 0x%x 0x%x \n", __func__,rx_test[0],rx_test[1],rx_test[2],rx_test[3]);
-		if((rx_test[0]!= 0x05) || (rx_test[1] != 0x05) || (rx_test[2] != 0x02) || (rx_test[3]!=0x01))
+		if (!((rx_test[0] == 0x05 && rx_test[1] == 0x05 && rx_test[2] == 0x02 && rx_test[3] == 0x01) ||
+		      (rx_test[0] == 0x06 && rx_test[1] == 0x01 && rx_test[2] == 0x02 && rx_test[3] == 0x01)))
 		{
 			gf_debug(ERR_LOG, "%s, get goodix FP sensor chipID fail. retry = %d\n" , __func__, retry);
 			mdelay(2);
@@ -2201,7 +2225,16 @@ static int check_hwid(struct spi_device *spi)
 err_buf:
 	goodix_fp_exist = false;
 	pr_err("%s cannot find goodix sensor,now exit\n", __func__);
-	gf_hw_power_disable(gf_dev);
+	if (gf_dev->pins_spi_cs_low) {
+		pinctrl_select_state(gf_dev->pinctrl_gpios, gf_dev->pins_reset_low);
+		pinctrl_select_state(gf_dev->pinctrl_gpios, gf_dev->pins_spi_cs_low);
+		mdelay(5);
+		devm_pinctrl_put(gf_dev->pinctrl_gpios);
+		status = regulator_disable(gf_dev->vreg);
+		pr_info("%s, regulator_disable return status value = :%d !\n", __func__, status);
+	} else {
+		gf_hw_power_disable(gf_dev);
+	}
 	gf_spi_clk_enable(gf_dev, 0);
 	kfree(gf_dev->spi_buffer);
 	mutex_destroy(&gf_dev->buf_lock);

@@ -90,6 +90,8 @@ static struct proc_dir_entry *proc_entry;
 static const char * const pctl_names[] = {
 	"fpsensor_fpc_rst_low",
 	"fpsensor_fpc_rst_high",
+	"fpsensor_fpc_cs_high",
+	"fpsensor_fpc_cs_low",
 	//"fpsensor_fp_power_high"
 };
 
@@ -142,6 +144,8 @@ static int select_pin_ctl(struct fpc_data *fpc, const char *name)
 	for (i = 0; i < ARRAY_SIZE(fpc->pinctrl_state); i++) {
 		const char *n = pctl_names[i];
 		if (!strncmp(n, name, strlen(n))) {
+			if (!fpc->pinctrl_state[i])
+				return 0;
 			mutex_lock(&spidev_set_gpio_mutex);
 			rc = pinctrl_select_state(fpc->pinctrl_fpc, fpc->pinctrl_state[i]);
 			mutex_unlock(&spidev_set_gpio_mutex);
@@ -783,6 +787,11 @@ static int mtk6765_probe(struct spi_device *spidev)
 		const char *n = pctl_names[i];
 		struct pinctrl_state *state = pinctrl_lookup_state(fpc->pinctrl_fpc, n);
 		if (IS_ERR(state)) {
+			if (i >= 2) {
+				dev_info(dev, "optional '%s' not present\n", n);
+				fpc->pinctrl_state[i] = NULL;
+				continue;
+			}
 			dev_err(dev, "cannot find '%s'\n", n);
 			rc = -EINVAL;
 			goto exit;
@@ -797,6 +806,9 @@ static int mtk6765_probe(struct spi_device *spidev)
 		goto exit;
 	}
 	*/
+	select_pin_ctl(fpc, "fpsensor_fpc_cs_low");
+	mdelay(1);
+
     //power on
 	buck = devm_regulator_get(dev, "VFP");
 	
@@ -827,6 +839,7 @@ static int mtk6765_probe(struct spi_device *spidev)
 		dev_err(dev, "regulator_value %d!!\n", ret);
 	}
 
+	select_pin_ctl(fpc, "fpsensor_fpc_cs_high");
 	fpc->clocks_enabled = false;
 	set_clks(fpc, true);
 	(void)hw_reset(fpc);
@@ -835,6 +848,8 @@ static int mtk6765_probe(struct spi_device *spidev)
 	if (fpc_sensor_exit < 0) {
 			pr_notice("%s: %d get chipid fail. now exit\n",
 				  __func__, __LINE__);
+			select_pin_ctl(fpc, "fpsensor_fpc_rst_low");
+			select_pin_ctl(fpc, "fpsensor_fpc_cs_low");
 			devm_pinctrl_put(fpc->pinctrl_fpc);
           		regulator_disable(buck);
 			gpio_free(fpc->rst_gpio);

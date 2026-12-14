@@ -251,7 +251,14 @@ static int silfp_parse_dts(struct silfp_data* fp_dev)
             ret = -1;
             break;
         }
-        fp_dev->int_port = 169;//irq_of_parse_and_map(node, 0);
+        {
+            struct device_node *pins_node = of_find_compatible_node(NULL, NULL, FP_PINS_OF);
+            if (pins_node &&
+                of_property_match_string(pins_node, "pinctrl-names", "fpsensor_fpc_cs_high") >= 0)
+                fp_dev->int_port = 171;
+            else
+                fp_dev->int_port = 169;
+        }
         LOG_MSG_DEBUG(INFO_LOG, "%s, irq = %d\n", __func__, fp_dev->int_port);
 
         node = of_find_compatible_node(NULL, NULL, FP_PINS_OF);
@@ -300,6 +307,9 @@ static int silfp_parse_dts(struct silfp_data* fp_dev)
         LOG_MSG_DEBUG(ERR_LOG, "%s can't find silfp rst-high\n", __func__);
         return ret;
     }
+    pinctrl_select_state(fp_dev->pin.pinctrl, fp_dev->pin.pins_rst_l);
+    mdelay(1);
+    pinctrl_select_state(fp_dev->pin.pinctrl, fp_dev->pin.pins_rst_h);
 #ifdef BSP_SIL_CTRL_SPI
     fp_dev->pin.spi_default = pinctrl_lookup_state(fp_dev->pin.pinctrl, "spi-default");
     if (IS_ERR(fp_dev->pin.spi_default)) {
@@ -307,6 +317,7 @@ static int silfp_parse_dts(struct silfp_data* fp_dev)
         pr_info("%s can't find silfp spi-default\n", __func__);
         return ret;
     }
+    mdelay(1);
     pinctrl_select_state(fp_dev->pin.pinctrl, fp_dev->pin.spi_default);
 #endif /* BSP_SIL_CTRL_SPI */
 
@@ -328,9 +339,7 @@ static int silfp_parse_dts(struct silfp_data* fp_dev)
 #endif /* BSP_SIL_POWER_SUPPLY_PINCTRL */
 
 #ifdef BSP_SIL_POWER_SUPPLY_REGULATOR
-    // Todo: use correct settings.
-    fp_dev->avdd_ldo = regulator_get(&fp_dev->spi->dev, "avdd");
-    fp_dev->vddio_ldo= regulator_get(&fp_dev->spi->dev, "vddio");
+    // Already acquired before silfp_hw_poweron() in silfp_resource_init()
 #endif /* BSP_SIL_POWER_SUPPLY_REGULATOR */
 
 #if (!defined(CONFIG_SILEAD_FP_PLATFORM))
@@ -470,8 +479,12 @@ static int silfp_resource_init(struct silfp_data *fp_dev, struct fp_dev_init_t *
     fp_dev->irq_no_use = 0;
     fp_dev->int_port = -1;
     fp_dev->rst_port = -1;
-    silfp_parse_dts(fp_dev);
+#ifdef BSP_SIL_POWER_SUPPLY_REGULATOR
+    fp_dev->avdd_ldo = regulator_get(&fp_dev->spi->dev, "avdd");
+    fp_dev->vddio_ldo = regulator_get(&fp_dev->spi->dev, "vddio");
+#endif /* BSP_SIL_POWER_SUPPLY_REGULATOR */
     silfp_hw_poweron(fp_dev);
+    silfp_parse_dts(fp_dev);
     /*fp_dev->int_port = of_get_named_gpio(fp_dev->spi->dev.of_node, "irq-gpios", 0);
     fp_dev->rst_port = of_get_named_gpio(fp_dev->spi->dev.of_node, "rst-gpios", 0); */
     LOG_MSG_DEBUG(INFO_LOG, "[%s] int_port %d, rst_port %d.\n",__func__,fp_dev->int_port,fp_dev->rst_port);
@@ -501,17 +514,6 @@ static int silfp_resource_init(struct silfp_data *fp_dev, struct fp_dev_init_t *
         silfp_irq_disable(fp_dev);
     }
 
-    if (fp_dev->rst_port >= 0 ) {
-        ret = gpio_request(fp_dev->rst_port, "SILFP_RST_PIN");
-        if (ret < 0) {
-            LOG_MSG_DEBUG(ERR_LOG, "[%s] Failed to request GPIO=%d, ret=%d",__func__,(s32)fp_dev->rst_port, ret);
-            status = -ENODEV;
-            goto err_rst;
-        } else {
-            gpio_direction_output(fp_dev->rst_port, 1);
-        }
-    }
-
     if (!ret) {
         if (silfp_input_init(fp_dev)) {
             goto err_input;
@@ -536,10 +538,6 @@ err_input:
     if (fp_dev->rst_port >= 0 ) {
         //gpio_free(fp_dev->rst_port);
     }
-
-err_rst:
-    free_irq(fp_dev->irq, fp_dev);
-    gpio_direction_input(fp_dev->int_port);
 
 err_irq:
     //gpio_free(fp_dev->int_port);
