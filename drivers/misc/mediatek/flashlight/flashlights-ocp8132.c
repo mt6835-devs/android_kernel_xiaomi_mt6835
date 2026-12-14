@@ -156,7 +156,7 @@ static int cust_pinctrl_set(int pin, int state)
 			} else if (cust_gpio_is_strobe(cust_gpio_level_ch1) &&
 				!IS_ERR(cust_en_low) && !IS_ERR(cust_strobe_high))
 			{
-				pinctrl_select_state(cust_pinctrl, cust_en_low);
+				pinctrl_select_state(cust_pinctrl, cust_en_high);
 				pinctrl_select_state(cust_pinctrl, cust_strobe_high);
 				pr_debug("strobe on\n");
 			} else {
@@ -170,7 +170,7 @@ static int cust_pinctrl_set(int pin, int state)
 		pr_err("default set err, pin(%d) state(%d)\n", pin, state);
 		break;
 	}
-	pr_info("pin(%d) state(%d)\n", pin, state);
+	pr_info("pin(%d) state(%d) level(%d)\n", pin, state, cust_gpio_level_ch1);
 	return ret;
 }
 /******************************************************************************

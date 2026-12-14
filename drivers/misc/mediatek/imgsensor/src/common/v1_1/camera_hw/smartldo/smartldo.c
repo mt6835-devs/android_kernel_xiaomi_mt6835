@@ -82,17 +82,31 @@ typedef struct {
 
 wl2866_ldo_votage_map_t wl2866_ldo_avdd_votage_map[] = {
 	{ IMGSENSOR_HW_PIN_STATE_LEVEL_2800, 0x80},
-
+	{ IMGSENSOR_HW_PIN_STATE_LEVEL_2900, 0x88},
 };
 
 wl2866_ldo_votage_map_t wl2866_ldo_dvdd_votage_map[] = {
 /* L19 code for 190848 by caihongfei at 2022.03.09 start */
 	{ IMGSENSOR_HW_PIN_STATE_LEVEL_1000, 0x4B},
 /* L19 code for 190848 by caihongfei at 2022.03.09 end */
+	{ IMGSENSOR_HW_PIN_STATE_LEVEL_1050, 0x4B},
 	{ IMGSENSOR_HW_PIN_STATE_LEVEL_1100, 0x53},
 	{ IMGSENSOR_HW_PIN_STATE_LEVEL_1200, 0x64},
-
 };
+
+wl2866_ldo_votage_map_t sgm38121_ldo_avdd_votage_map[] = {
+	{ IMGSENSOR_HW_PIN_STATE_LEVEL_2800, 0xB1},
+	{ IMGSENSOR_HW_PIN_STATE_LEVEL_2900, 0xBE},
+};
+
+wl2866_ldo_votage_map_t sgm38121_ldo_dvdd_votage_map[] = {
+	{ IMGSENSOR_HW_PIN_STATE_LEVEL_1000, 0x3E},
+	{ IMGSENSOR_HW_PIN_STATE_LEVEL_1050, 0x44},
+	{ IMGSENSOR_HW_PIN_STATE_LEVEL_1100, 0x4B},
+	{ IMGSENSOR_HW_PIN_STATE_LEVEL_1200, 0x57},
+};
+
+uint32_t chipid = 0;
 
 static struct wl2866_data *wl2866_data;
 
@@ -143,17 +157,34 @@ static int32_t smartldo_get_ldo_value(enum IMGSENSOR_HW_PIN_STATE pin_state, cam
 	wl2866_ldo_votage_map_t *votage_map = NULL;
 
 
-	if (cell_id == WL2866_LDO_DVDD1 ||
-		cell_id == WL2866_LDO_DVDD2) {
-			votage_map = wl2866_ldo_dvdd_votage_map;
-			size = ARRAY_SIZE(wl2866_ldo_dvdd_votage_map);
-	} else if (cell_id == WL2866_LDO_AVDD1 ||
-		cell_id == WL2866_LDO_AVDD2) {
-			votage_map = wl2866_ldo_avdd_votage_map;
-			size = ARRAY_SIZE(wl2866_ldo_avdd_votage_map);
+	if (chipid == 0x80) {
+		printk("[%s] this is sgm38121_ldo\n", __func__);
+		if (cell_id == WL2866_LDO_DVDD1 ||
+			cell_id == WL2866_LDO_DVDD2) {
+				votage_map = sgm38121_ldo_dvdd_votage_map;
+				size = ARRAY_SIZE(sgm38121_ldo_dvdd_votage_map);
+		} else if (cell_id == WL2866_LDO_AVDD1 ||
+			cell_id == WL2866_LDO_AVDD2) {
+				votage_map = sgm38121_ldo_avdd_votage_map;
+				size = ARRAY_SIZE(sgm38121_ldo_avdd_votage_map);
+		} else {
+			printk("%s:error cell_id = %d", __func__, cell_id);
+			return -1;
+		}
 	} else {
-		printk("%s:error cell_id = %d", __func__, cell_id);
-		return -1;
+		printk("[%s] this is not sgm38121_ldo\n", __func__);
+		if (cell_id == WL2866_LDO_DVDD1 ||
+			cell_id == WL2866_LDO_DVDD2) {
+				votage_map = wl2866_ldo_dvdd_votage_map;
+				size = ARRAY_SIZE(wl2866_ldo_dvdd_votage_map);
+		} else if (cell_id == WL2866_LDO_AVDD1 ||
+			cell_id == WL2866_LDO_AVDD2) {
+				votage_map = wl2866_ldo_avdd_votage_map;
+				size = ARRAY_SIZE(wl2866_ldo_avdd_votage_map);
+		} else {
+			printk("%s:error cell_id = %d", __func__, cell_id);
+			return -1;
+		}
 	}
 
 	for (i = 0; i < size; i++) {
@@ -421,7 +452,7 @@ int smartldo_set_vcama(int enable){
 		ret = smartldo_set(NULL, 1, 3, 0);
 		printk("robe_debug: smartldo set vcama off.\n");
 	} else {
-		ret = smartldo_set(NULL, 1, 3, 9);
+		ret = smartldo_set(NULL, 1, 3, IMGSENSOR_HW_PIN_STATE_LEVEL_2800);
 		printk("robe_debug: smartldo set vcama on.\n");
 	}
 	if (ret != IMGSENSOR_RETURN_SUCCESS) {
@@ -478,11 +509,12 @@ static int wl2866_probe(struct i2c_client *client,
 
 	wl2866_data->client = client;
 	ret = i2c_smbus_read_byte_data(client, 0x00);
+	chipid = ret;
 	if (ret < 0) {
 		printk("[%s] error: read chip rev failed\n", __func__);
 		goto free_mem;
-	} else{
-		printk("[%s] read chip rev success\n", __func__);
+	} else {
+		printk("[%s] read chip rev success, chipid = 0x%02x\n", __func__, ret);
 	}
 
 	/*

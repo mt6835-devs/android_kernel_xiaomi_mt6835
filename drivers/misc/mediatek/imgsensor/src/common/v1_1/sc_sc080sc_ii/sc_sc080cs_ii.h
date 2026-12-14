@@ -16,6 +16,7 @@ struct sc080cs {
 	int reset_gpio1;
 	struct i2c_client *i2c_client;
 	struct device *dev;
+	struct regulator *vcamio;
 };
 enum IMGSENSOR_RETURN sc080cs_yuv_init(void);
 enum IMGSENSOR_RETURN sc080cs_yuv_exit(void);

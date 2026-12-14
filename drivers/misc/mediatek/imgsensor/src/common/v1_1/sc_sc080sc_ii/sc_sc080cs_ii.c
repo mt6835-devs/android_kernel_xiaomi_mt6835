@@ -241,7 +241,7 @@ int sc080cs_GetSensorID(struct sc080cs *sc080cs)
 static void sc080cs_vcam_control(struct sc080cs *sc080cs, bool flag)
 {
 	//struct regulator *vcama;
-	struct regulator *vcamio;
+	//struct regulator *vcamio;
 	//struct regulator *vcamd;
 	int return_value = 0;
 	qvga_dev_info(sc080cs->dev, "%s enter\n", __func__);
@@ -271,20 +271,19 @@ static void sc080cs_vcam_control(struct sc080cs *sc080cs, bool flag)
 	} else {
 		smartldo_set_vcama(0);
 	}
-	vcamio = regulator_get(sc080cs->dev,"vcamio");
-	if (IS_ERR(vcamio)) {
+	if (IS_ERR(sc080cs->vcamio)) {
 		qvga_dev_err(sc080cs->dev, "%s get regulator vcamio failed\n", __func__);
-		regulator_put(vcamio);
+		regulator_put(sc080cs->vcamio);
 		printk("robe_debug: regulator_get vcamio failed.\n");
 		return;
 	} else {
 		printk("robe_debug: regulator_get vcamio sucess.\n");;
 	}
 	if (flag) {
-		regulator_set_voltage(vcamio, 1800000, 1800000);
-		return_value = regulator_enable(vcamio);
+		regulator_set_voltage(sc080cs->vcamio, 1800000, 1800000);
+		return_value = regulator_enable(sc080cs->vcamio);
 	} else {
-		regulator_disable(vcamio);
+		regulator_disable(sc080cs->vcamio);
 	}
 	printk("robe_debug: %s run end.\n", __func__);
     return;
@@ -334,6 +333,7 @@ static void sc080cs_hw_on(struct sc080cs *sc080cs)
 static void sc080cs_hw_off(struct sc080cs *sc080cs)
 {
 	sc080cs_hw_off_reset(sc080cs);
+	sc080cs_hw_off_reset1(sc080cs);
 	sc080cs_vcam_control(sc080cs,false);
 	sc080cs->hwen_flag = 0;
 }
@@ -540,6 +540,7 @@ static int sc080cs_i2c_probe(struct i2c_client *client,
 	//power on camera
     sc080cs_hw_off_reset1(sc080cs);
     mdelay(5);
+	sc080cs->vcamio = regulator_get(sc080cs->dev,"vcamio");
 	sc080cs_vcam_control(sc080cs, true);
 	mdelay(1);
 	ret = pinctrl_select_state(sc080cs_pinctrl, sc080cs_mclk_on);

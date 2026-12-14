@@ -57,19 +57,22 @@
 #include "seninf_drv.h"
 #include "camera_hw/smartldo/smartldo.h"
 #include "gc_gc6133c_i/gc_gc6133c_i.h"
+#include "gc_gc6163b_i/gc_gc6163b_i.h"
 #include "sc_sc080sc_ii/sc_sc080cs_ii.h"
+#include "sp_sp0821_iii/sp_sp0821_iii.h"
 
 static DEFINE_MUTEX(gimgsensor_mutex);
 static DEFINE_MUTEX(gimgsensor_open_mutex);
 
 struct IMGSENSOR gimgsensor;
 MUINT32 last_id;
+#define SENSOR_NUM 2
+#define SENSOR_LENGTH 40
 unsigned char fusion_id_main[96] = {0};
 unsigned char sn_main[96] = {0};
 unsigned char fusion_id_front[96] = {0};
 unsigned char sn_front[96] = {0};
-static char imgsensor_name[128] = {0};
-static int name_count = 0;
+char imgsensor_name[SENSOR_NUM][SENSOR_LENGTH] = {0};
 /******************************************************************************
  * Profiling
  ******************************************************************************/
@@ -609,11 +612,10 @@ int imgsensor_set_driver(struct IMGSENSOR_SENSOR *psensor)
 						psensor->pfunc->SensorSetPlatformInfo(
 							phw->g_platform_id);
 					ret = 0;
-					if (name_count < IMGSENSOR_SENSOR_IDX_MAIN2){
-						strcat(imgsensor_name,psensor_inst->psensor_list->name);
-						strcat(imgsensor_name,";");
-						name_count++;
-					}
+					if (psensor_inst->sensor_idx < SENSOR_NUM)
+						strscpy(imgsensor_name[psensor_inst->sensor_idx],
+							psensor_inst->psensor_list->name,
+							SENSOR_LENGTH);
 					break;
 				}
 			} else {
@@ -2418,65 +2420,33 @@ static const struct file_operations gimgsensor_file_operations = {
 #endif
 };
 static ssize_t imgsensor_name_show(struct device *dev, struct device_attribute *attr, char *buf)
-  {
-        ssize_t ret = 0;
-        int num1 = 0;
-        int num2 = 0;
-        char* dst[4];
-        unsigned int i=0;
-        unsigned int j=0;
-        char imgsensorname[128] = {0};
-        char* src_name = NULL;
-        if(strlen(imgsensor_name) > 0){
-           strncpy(imgsensorname, imgsensor_name, strlen(imgsensor_name));
-           src_name = imgsensorname;
-		   for(i=0; i < 2; i++) {
-			 dst[i] = strsep(&src_name, ";");
-			 pr_err("[lss] dst[%d]:%s \n", i,  dst[i]);
-		   }
+{
+	ssize_t ret = 0;
+	int num1 = 0;
+	int num2 = 0;
+	unsigned int i = 0;
 
-		   for (j = 0; j < i; j++){
-				/* 20230705 longcheer zhangfeng5 edit. begin */
-				/* add sensor name postfix: _i for vendor1, -ii for vendor2. */
-				if(!strcmp("s5kjns_sunny_main_iii_mipi_raw", dst[j])) {
-					num1 = sprintf(buf, "WIDE=s5kjns_mipi_raw%s\n", "_ii");
-					pr_err("[robe_debug] WIDE=s5kjns_mipi_raw%s\n", "_ii");
-					continue;
-				} else if (!strcmp("s5kjns_sunny_main_ii_mipi_raw", dst[j])) {
-					num1 = sprintf(buf, "WIDE=s5kjns_mipi_raw%s\n", "_i");
-					pr_err("[robe_debug] WIDE=s5kjns_mipi_raw%s\n", "_i");
-					continue;
-				}
-				if(!strcmp("sc520_truly_front_i_mipi_raw", dst[j])) {
-					num2 = sprintf(buf + num1, "FRONT=sc520_mipi_raw%s\n", "_i");
-					pr_err("[robe_debug] FRONT=sc520_mipi_raw%s\n", "_i");
-					continue;
-				} else if (!strcmp("gc05a2_qtech_front_ii_mipi_raw", dst[j])) {
-					num2 = sprintf(buf + num1, "FRONT=gc05a2_mipi_raw%s\n", "_ii");
-					pr_err("[robe_debug] FRONT=gc05a2_mipi_raw%s\n", "_ii");
-					continue;
-				}
-				/*
-			if(!strcmp("ov50d40_truly_main_i_mipi_raw", dst[j]) ||
-			!strcmp("s5kjns_sunny_main_ii_mipi_raw", dst[j])){
-				num1 = sprintf(buf, "WIDE=%s\n", dst[j]);
-				pr_err("[lss] WIDE=%s\n", dst[j]);
-				continue;
-				}
-			if(!strcmp("sc520_truly_front_i_mipi_raw", dst[j]) ||
-			!strcmp("gc05a2_qtech_front_ii_mipi_raw", dst[j])){
-				num2 = sprintf(buf + num1, "FRONT=%s\n", dst[j]);
-				pr_err("[lss] FRONT=%s\n", dst[j]);
-				continue;
-				} */
-				/* 20230705 longcheer zhangfeng5 edit. end */	
-		   }
-		}else{
-			pr_err("[lss] imgsensorname is NULL");
-		}     
-      ret = strlen(buf) + 1;
-      return ret;
-  }
+	for (i = 0; i < SENSOR_NUM; i++) {
+		const char *name = imgsensor_name[i];
+
+		if (!name[0])
+			continue;
+
+		if (!strcmp("s5kjns_sunny_main_iii_mipi_raw", name)) {
+			num1 = sprintf(buf, "WIDE=s5kjns_mipi_raw%s\n", "_ii");
+		} else if (!strcmp("s5kjns_sunny_main_ii_mipi_raw", name)) {
+			num1 = sprintf(buf, "WIDE=s5kjns_mipi_raw%s\n", "_i");
+		} else if (strstr(name, "main") != NULL) {
+			num1 = sprintf(buf, "WIDE=%s\n", name);
+		} else if (!strcmp("gc05a2_qtech_front_ii_mipi_raw", name)) {
+			num2 = sprintf(buf + num1, "FRONT=gc05a2_mipi_raw%s\n", "_ii");
+		} else if (strstr(name, "front") != NULL) {
+			num2 = sprintf(buf + num1, "FRONT=%s\n", name);
+		}
+	}
+	ret = strlen(buf) + 1;
+	return ret;
+}
   static DEVICE_ATTR(sensor, 0664, imgsensor_name_show, NULL);
 
   static ssize_t sensorid_show(struct device *dev, struct device_attribute *attr, char *buf)
@@ -2586,7 +2556,9 @@ static int imgsensor_probe(struct platform_device *pplatform_device)
 	imgsensor_proc_init();
 	imgsensor_init_sensor_list();
 	gc6133c_yuv_init_robe();
+	gc6163b_yuv_init_robe();
 	sc080cs_yuv_init_robe();
+	sp0821_yuv_init_robe();
 
 #ifdef IMGSENSOR_OC_ENABLE
 	imgsensor_oc_init();
@@ -2600,7 +2572,9 @@ static int imgsensor_remove(struct platform_device *pplatform_device)
 	struct IMGSENSOR *pimgsensor = &gimgsensor;
 
 	gc6133c_yuv_exit_robe();
+	gc6163b_yuv_exit_robe();
 	sc080cs_yuv_exit_robe();
+	sp0821_yuv_exit_robe();
 	smartldo_i2c_delete();
 	imgsensor_i2c_delete();
 
