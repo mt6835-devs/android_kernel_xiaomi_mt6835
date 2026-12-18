@@ -53,6 +53,9 @@ int lct_audio_info_create_sysfs(void)
 {
    int ret = -EINVAL;
 
+   if (android_audio)
+       return 0;
+
    android_audio = kobject_create_and_add("android_audio", NULL);
    if(android_audio == NULL) {
        pr_err(" android_audio_create_sysfs_ failed\n");
