@@ -108,6 +108,11 @@ static struct scp_dvfs_hw dvfs;
 static struct regulator *dvfsrc_vscp_power;
 static struct regulator *reg_vcore;
 static struct regulator *reg_vsram;
+static bool reg_vcore_enabled;
+static bool reg_vsram_enabled;
+#if IS_ENABLED(CONFIG_PM)
+static bool scp_pm_notifier_registered;
+#endif
 
 const char *ulposc_ver[MAX_ULPOSC_VERSION] __initconst = {
 	[ULPOSC_VER_1] = "v1",
@@ -1378,8 +1383,12 @@ static void __init mt_pmic_sshub_init(void)
 
 		if (regulator_enable(reg_vcore) != 0)
 			pr_notice("Enable vcore failed!!!\n");
+		else
+			reg_vcore_enabled = true;
 		if (regulator_enable(reg_vsram) != 0)
 			pr_notice("Enable vsram failed!!!\n");
+		else
+			reg_vsram_enabled = true;
 	}
 #endif
 }
@@ -2712,6 +2721,8 @@ static int __init mt_scp_dvfs_pdrv_probe(struct platform_device *pdev)
 	if (ret) {
 		pr_notice("[%s]: failed to register PM notifier.\n", __func__);
 		WARN_ON(1);
+	} else {
+		scp_pm_notifier_registered = true;
 	}
 #endif /* IS_ENABLED(CONFIG_PM) */
 
@@ -2739,16 +2750,48 @@ DTS_INIT_FAILED:
  ****************************************/
 static int mt_scp_dvfs_pdrv_remove(struct platform_device *pdev)
 {
+	if (reg_vcore_enabled && !IS_ERR_OR_NULL(reg_vcore)) {
+		regulator_disable(reg_vcore);
+		reg_vcore_enabled = false;
+	}
+	if (reg_vsram_enabled && !IS_ERR_OR_NULL(reg_vsram)) {
+		regulator_disable(reg_vsram);
+		reg_vsram_enabled = false;
+	}
+	if (!IS_ERR_OR_NULL(dvfsrc_vscp_power)) {
+		regulator_put(dvfsrc_vscp_power);
+		dvfsrc_vscp_power = NULL;
+	}
+
+#if IS_ENABLED(CONFIG_PM)
+	if (scp_pm_notifier_registered) {
+		unregister_pm_notifier(&scp_pm_notifier_func);
+		scp_pm_notifier_registered = false;
+	}
+#endif /* IS_ENABLED(CONFIG_PM) */
+
+	if (scp_suspend_lock) {
+		wakeup_source_unregister(scp_suspend_lock);
+		scp_suspend_lock = NULL;
+	}
+
+	g_scp_dvfs_init_flag = 0;
+
 	if (!scp_dvfs_feature_enable()) {
 		pr_notice("bypass scp dvfs pdrv remove\n");
 		return 0;
 	}
 
 	kfree(dvfs.opp);
+	dvfs.opp = NULL;
 	kfree(dvfs.ulposc_hw.cali_val_ext);
+	dvfs.ulposc_hw.cali_val_ext = NULL;
 	kfree(dvfs.ulposc_hw.cali_val);
+	dvfs.ulposc_hw.cali_val = NULL;
 	kfree(dvfs.ulposc_hw.cali_freq);
+	dvfs.ulposc_hw.cali_freq = NULL;
 	kfree(dvfs.ulposc_hw.cali_configs);
+	dvfs.ulposc_hw.cali_configs = NULL;
 
 	return 0;
 }
