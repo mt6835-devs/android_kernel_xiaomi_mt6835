@@ -2689,6 +2689,17 @@ static int __init mt_scp_dvfs_pdrv_probe(struct platform_device *pdev)
 	if (!dvfs.vlp_support)
 		mt_pmic_sshub_init();
 
+	/*
+	 * Ensure vlp_scp_sel is enabled before ULPOSC calibration / SMC calls
+	 * to scp-clk-ctrl, in case clk-disable-unused already gated it off.
+	 */
+	ret = scp_pll_ctrl_set(PLL_ENABLE, CLK_26M);
+	if (ret) {
+		pr_notice("[%s]: enable scp clk mux failed: %d\n",
+			__func__, ret);
+		goto DTS_INIT_FAILED;
+	}
+
 	/* do ulposc calibration */
 	mt_scp_dvfs_do_ulposc_cali_process();
 	kfree(dvfs.ulposc_hw.cali_configs);
