@@ -2542,6 +2542,8 @@ static bool scp_resource_dump_init(struct platform_device *pdev)
 static int scp_device_probe(struct platform_device *pdev)
 {
 	int ret = 0, i = 0;
+	bool core0_enable = false;
+	bool irq0_requested = false, irq1_requested = false;
 	struct resource *res;
 	const char *core_status = NULL;
 	const char *scp_hwvoter = NULL;
@@ -2645,7 +2647,7 @@ static int scp_device_probe(struct platform_device *pdev)
 		pr_notice("[SCP] core_0 not enable\n");
 	else {
 		pr_debug("[SCP] core_0 enable\n");
-		scp_enable[SCP_A_ID] = 1;
+		core0_enable = true;
 	}
 
 	of_property_read_string(pdev->dev.of_node, "scp-hwvoter", &scp_hwvoter);
@@ -2703,6 +2705,32 @@ static int scp_device_probe(struct platform_device *pdev)
 		}
 	}
 
+	/*
+	 * Validate reserved memory and DT tables before claiming IRQs or
+	 * registering IPIs so probe failure (e.g. missing reserved memory in
+	 * recovery) leaves scp_enable[SCP_A_ID] = 0 and ipi_inited = 0.
+	 */
+#if SCP_RESERVED_MEM && defined(CONFIG_OF)
+	/* scp reserved memory */
+	pr_notice("[SCP] scp_reserve_memory_ioremap\n");
+	ret = scp_reserve_memory_ioremap(pdev);
+	if (ret) {
+		pr_notice("[SCP]scp_reserve_memory_ioremap failed\n");
+		return ret;
+	}
+#endif
+
+	/* scp feature table probe */
+	ret = scp_feature_table_probe(pdev);
+	if (ret) {
+		pr_notice("[SCP] feature_table_probe failed\n");
+		goto err_probe;
+	}
+	/* scp memorydump size probe */
+	ret = memorydump_size_probe(pdev);
+	if (ret)
+		goto err_probe;
+
 	scpreg.irq0 = platform_get_irq_byname(pdev, "ipc0");
 	if (scpreg.irq0 < 0)
 		pr_notice("[SCP] get ipc0 irq failed\n");
@@ -2714,6 +2742,7 @@ static int scp_device_probe(struct platform_device *pdev)
 			pr_notice("[SCP]ipc0 require fail %d %d\n",
 				scpreg.irq0, ret);
 		else {
+			irq0_requested = true;
 			scp_A_irq0_tasklet.data = scpreg.irq0;
 			ret = enable_irq_wake(scpreg.irq0);
 			if (ret < 0)
@@ -2733,6 +2762,7 @@ static int scp_device_probe(struct platform_device *pdev)
 			pr_notice("[SCP]ipc1 require irq fail %d %d\n",
 				scpreg.irq1, ret);
 		else {
+			irq1_requested = true;
 			scp_A_irq1_tasklet.data = scpreg.irq1;
 			ret = enable_irq_wake(scpreg.irq1);
 			if (ret < 0)
@@ -2742,8 +2772,10 @@ static int scp_device_probe(struct platform_device *pdev)
 	}
 
 	/* probe mbox info from dts */
-	if (!scp_ipi_table_init(&scp_mboxdev, pdev))
-		return -ENODEV;
+	if (!scp_ipi_table_init(&scp_mboxdev, pdev)) {
+		ret = -ENODEV;
+		goto err_probe;
+	}
 	/* create mbox dev */
 	pr_debug("[SCP] mbox probe\n");
 	for (i = 0; i < scp_mboxdev.count; i++) {
@@ -2784,31 +2816,27 @@ static int scp_device_probe(struct platform_device *pdev)
 	if (ret)
 		pr_notice("[SCP] ipi_dev_register fail, ret %d\n", ret);
 
-	if (!scp_resource_dump_init(pdev))
-		return -ENODEV;
+	if (!scp_resource_dump_init(pdev)) {
+		ret = -ENODEV;
+		goto err_probe;
+	}
 
+	if (core0_enable)
+		scp_enable[SCP_A_ID] = 1;
+
+	return ret;
+
+err_probe:
+	if (irq1_requested)
+		free_irq(scpreg.irq1, NULL);
+	if (irq0_requested)
+		free_irq(scpreg.irq0, NULL);
 #if SCP_RESERVED_MEM && defined(CONFIG_OF)
-
-	/*scp resvered memory*/
-	pr_notice("[SCP] scp_reserve_memory_ioremap\n");
-	ret = scp_reserve_memory_ioremap(pdev);
-	if (ret) {
-		pr_notice("[SCP]scp_reserve_memory_ioremap failed\n");
-		return ret;
+	if (scp_mem_base_virt) {
+		iounmap((void __iomem *)(uintptr_t)scp_mem_base_virt);
+		scp_mem_base_virt = 0;
 	}
 #endif
-
-	/* scp feature table probe */
-	ret = scp_feature_table_probe(pdev);
-	if (ret) {
-		pr_notice("[SCP] feature_table_probe failed\n");
-		return ret;
-	}
-	/* scp memorydump size probe */
-	ret = memorydump_size_probe(pdev);
-	if (ret)
-		return ret;
-
 	return ret;
 }
 
@@ -2918,6 +2946,7 @@ static int __init scp_init(void)
 {
 	int ret = 0;
 	int i = 0;
+	bool scp_disabled = false;
 #if SCP_BOOT_TIME_OUT_MONITOR
 	scp_ready_timer[SCP_A_ID].tid = SCP_A_TIMER;
 	timer_setup(&(scp_ready_timer[SCP_A_ID].tl), scp_wait_ready_timeout, 0);
@@ -2949,16 +2978,21 @@ static int __init scp_init(void)
 		goto err_without_unregister;
 	}
 
+	/*
+	 * Skip hardware init if SCP is disabled or failed probe (e.g. no
+	 * reserved memory in recovery). Keep module loaded with ipi_inited = 0
+	 * so dependent drivers can resolve exported SCP symbols cleanly.
+	 */
+	if (!scp_enable[SCP_A_ID]) {
+		pr_notice("[SCP] scp disabled!!\n");
+		scp_disabled = true;
+		goto err_scp;
+	}
+
 	ret = platform_driver_register(&mtk_scpsys_device);
 	if (ret) {
 		pr_notice("[SCP] scpsys probe fail %d\n", ret);
-		goto err;
-	}
-
-	/* skip initial if dts status = "disable" */
-	if (!scp_enable[SCP_A_ID]) {
-		pr_notice("[SCP] scp disabled!!\n");
-		goto err;
+		goto err_scp;
 	}
 	/* scp platform initialise */
 	scp_region_info_init();
@@ -3057,6 +3091,8 @@ static int __init scp_init(void)
 
 	return ret;
 err:
+	platform_driver_unregister(&mtk_scpsys_device);
+err_scp:
 	platform_driver_unregister(&mtk_scp_device);
 err_without_unregister:
 	/* remember to release scp_dvfs resource */
@@ -3064,8 +3100,8 @@ err_without_unregister:
 		scp_resource_req(SCP_REQ_RELEASE);
 		scp_pll_ctrl_set(PLL_DISABLE, CLK_26M);
 	}
-		scp_dvfs_exit();
-	return -1;
+	scp_dvfs_exit();
+	return scp_disabled ? 0 : -1;
 }
 
 /*
@@ -3076,6 +3112,9 @@ static void __exit scp_exit(void)
 #if SCP_BOOT_TIME_OUT_MONITOR
 	int i = 0;
 #endif
+
+	if (!driver_init_done)
+		return;
 
 	unregister_3way_semaphore_notifier(&scp_semaphore_init_notifier);
 
